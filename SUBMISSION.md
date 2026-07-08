@@ -36,6 +36,15 @@
   what should i do" — no keyword table would generalize safely. Model-driven
   matching handles it because Claude reads intent, not tokens.
 
+- **Skill location: assignment layout first, standard-compatible.** The spec
+  deliberately doesn't mandate where skills live — that's a host decision
+  (Claude Code uses `.claude/skills/`, the emerging cross-harness convention
+  is `.agents/skills/`, and this assignment prescribes `.skills/`). The
+  skills ship in `.skills/` because that's what the assignment diagrams, but
+  discovery also searches `.agents/skills/` so the agent works with the
+  general standard too — first definition of a name wins, and shadowed
+  duplicates are reported on stderr rather than silently ignored.
+
 - **Spec details that are easy to miss.** The `name` field has real
   constraints (lowercase, single hyphens, must match the directory name), so I
   validate frontmatter on discovery and skip invalid skills with a warning
