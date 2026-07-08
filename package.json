@@ -1,0 +1,20 @@
+{
+  "name": "mini-agent",
+  "version": "1.0.0",
+  "description": "A mini coding agent CLI implementing the Agent Skills specification (agentskills.io)",
+  "type": "module",
+  "bin": {
+    "mini-agent": "./index.js"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.70.0",
+    "js-yaml": "^4.1.0"
+  }
+}
