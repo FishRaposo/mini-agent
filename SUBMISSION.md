@@ -139,9 +139,18 @@ about what each does and doesn't prove:
    production functions from `src/` unmodified — `discoverSkills`,
    `buildSystemPrompt`, `buildTools`, `executeTool`. I ran all four demo
    prompts against it with a real external model making its own tool-call
-   decisions: the welcome prompt activated `welcome-me` and produced the
-   required header, the weather prompt activated nothing, and the
-   changelog/file-organizer prompts each activated their matching skill.
+   decisions:
+
+   | Prompt | Result |
+   |---|---|
+   | "new to this project what should i do" | activated `welcome-me`, produced the required header |
+   | "what's the weather?" | activated nothing |
+   | "create a changelog from the recent commits" | activated `changelog-generator`, ran `git log` for real |
+   | "help me organize the files in this folder" | activated `file-organizer` |
+
+   All four passed on the first real run (one needed a retry after hitting
+   the free tier's 5-requests/minute cap — a quota limit, not a logic
+   failure).
 
 Together these show the **harness is sound** — the disclosure gating, the
 tool loop, and the activation logic work correctly with a real tool-calling
