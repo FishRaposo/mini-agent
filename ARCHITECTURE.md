@@ -82,7 +82,9 @@ REPL). No business logic.
 - `discoverSkills(rootDir)` — level 1. Returns `{ name, description, hints, dir }`
   per skill; never the body. Invalid skills are skipped loudly, not fatally.
   Searches `.skills/` (assignment layout) then `.agents/skills/` (cross-harness
-  convention); first definition of a name wins, shadowing is reported.
+  convention); first definition of a name wins, shadowing is reported. Same
+  precedence pattern as Command Code: the host's own folder outranks the
+  shared standard location.
 - `loadSkillInstructions(skill)` — level 2. Reads and strips frontmatter on
   demand.
 - `extractActivationHints(frontmatter, body)` — level 1.5. Pulls the body's

@@ -113,7 +113,10 @@ Frontmatter validation follows the spec:
 The spec leaves skill *location* to the host. This agent searches `.skills/`
 (the assignment's prescribed layout) first, then `.agents/skills/` (the
 emerging cross-harness convention) — first definition of a name wins, and
-shadowed duplicates are reported on stderr.
+shadowed duplicates are reported on stderr. This is the same precedence
+pattern Command Code itself uses: the host's own skill folder takes priority
+over the shared cross-harness location, so a project can rely on the generic
+standard while the host-specific folder always has the final word.
 
 ## Skills included
 
