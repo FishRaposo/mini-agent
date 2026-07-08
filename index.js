@@ -21,26 +21,37 @@
  */
 
 import readline from "node:readline/promises";
+import { fileURLToPath } from "node:url";
 import { discoverSkills } from "./src/skills.js";
 import { createSession, runTurn } from "./src/agent.js";
-import { PROVIDER_NAMES } from "./src/providers/index.js";
+import { createProvider, PROVIDER_NAMES } from "./src/providers/index.js";
 
-const REQUIRED_ENV_VAR = { anthropic: "ANTHROPIC_API_KEY", gemini: "GEMINI_API_KEY" };
-
-async function main() {
-  const args = process.argv.slice(2);
+/** Pure so it's directly testable — see test/index.test.js. */
+export function parseArgs(argv, env = process.env) {
   const BOOLEAN_FLAGS = new Set(["--verbose", "-v", "--eager"]);
-  const verbose = args.includes("--verbose") || args.includes("-v");
-  const eager = args.includes("--eager");
+  const verbose = argv.includes("--verbose") || argv.includes("-v");
+  const eager = argv.includes("--eager");
 
-  let providerName = process.env.MINI_AGENT_PROVIDER || "anthropic";
+  let providerName = env.MINI_AGENT_PROVIDER || "anthropic";
   const consumedIndices = new Set();
-  const providerFlagIndex = args.indexOf("--provider");
+  const providerFlagIndex = argv.indexOf("--provider");
   if (providerFlagIndex !== -1) {
-    providerName = args[providerFlagIndex + 1];
+    providerName = argv[providerFlagIndex + 1]; // may be undefined if flag is last
     consumedIndices.add(providerFlagIndex);
     consumedIndices.add(providerFlagIndex + 1);
   }
+
+  const promptArgs = argv.filter(
+    (arg, i) => !consumedIndices.has(i) && !BOOLEAN_FLAGS.has(arg)
+  );
+
+  return { verbose, eager, providerName, prompt: promptArgs.join(" ").trim() };
+}
+
+async function main() {
+  const { verbose, eager, providerName, prompt: oneShotPrompt } = parseArgs(
+    process.argv.slice(2)
+  );
 
   if (!PROVIDER_NAMES.includes(providerName)) {
     console.error(
@@ -50,18 +61,19 @@ async function main() {
     return;
   }
 
-  const requiredVar = REQUIRED_ENV_VAR[providerName];
-  if (requiredVar && !process.env[requiredVar]) {
+  // Resolved once and reused for createSession() below — cheap (no I/O until
+  // first use) and its requiredEnvVar is the single source of truth for the
+  // preflight check, instead of a second hand-maintained map that could
+  // silently drift from the provider registry.
+  const provider = createProvider(providerName);
+  if (provider.requiredEnvVar && !process.env[provider.requiredEnvVar]) {
     console.error(
-      `Error: set the ${requiredVar} environment variable first (provider: ${providerName}).`
+      `Error: set the ${provider.requiredEnvVar} environment variable first ` +
+        `(provider: ${providerName}).`
     );
     process.exitCode = 1;
     return;
   }
-
-  const promptArgs = args.filter(
-    (arg, i) => !consumedIndices.has(i) && !BOOLEAN_FLAGS.has(arg)
-  );
 
   const skills = discoverSkills();
   console.error(
@@ -69,9 +81,8 @@ async function main() {
       (skills.map((s) => s.name).join(", ") || "none")
   );
 
-  const session = createSession(skills, { eager, providerName });
+  const session = createSession(skills, { eager, provider });
 
-  const oneShotPrompt = promptArgs.join(" ").trim();
   if (oneShotPrompt) {
     await runTurn(session, oneShotPrompt, skills, { verbose });
     return;
@@ -91,7 +102,12 @@ async function main() {
   rl.close();
 }
 
-main().catch((err) => {
-  console.error(`\nError: ${err.message}`);
-  process.exitCode = 1; // avoid process.exit(): it can abort mid-stream teardown
-});
+// Only run the CLI when this file is executed directly — importing it (as
+// test/index.test.js does, for parseArgs) must not trigger main().
+const isMainModule = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMainModule) {
+  main().catch((err) => {
+    console.error(`\nError: ${err.message}`);
+    process.exitCode = 1; // avoid process.exit(): it can abort mid-stream teardown
+  });
+}

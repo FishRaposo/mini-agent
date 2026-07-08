@@ -1,0 +1,66 @@
+/**
+ * Tests for index.js's CLI argument parsing (parseArgs), exported specifically
+ * so this logic — provider precedence, flag consumption, prompt assembly —
+ * is testable without spawning the CLI as a subprocess.
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseArgs } from "../index.js";
+
+test("defaults to the anthropic provider with no flags or env var", () => {
+  const result = parseArgs(["hello", "there"], {});
+  assert.equal(result.providerName, "anthropic");
+  assert.equal(result.prompt, "hello there");
+  assert.equal(result.verbose, false);
+  assert.equal(result.eager, false);
+});
+
+test("MINI_AGENT_PROVIDER env var sets the provider", () => {
+  const result = parseArgs(["hi"], { MINI_AGENT_PROVIDER: "gemini" });
+  assert.equal(result.providerName, "gemini");
+});
+
+test("--provider flag wins over MINI_AGENT_PROVIDER when both are given", () => {
+  const result = parseArgs(["--provider", "gemini", "hi"], { MINI_AGENT_PROVIDER: "anthropic" });
+  assert.equal(result.providerName, "gemini");
+});
+
+test("--provider's value is removed from the prompt regardless of position", () => {
+  const before = parseArgs(["--provider", "gemini", "hello", "there"], {});
+  assert.equal(before.prompt, "hello there");
+
+  const after = parseArgs(["hello", "there", "--provider", "gemini"], {});
+  assert.equal(after.prompt, "hello there");
+});
+
+test("boolean flags (--verbose, -v, --eager) are consumed and never leak into the prompt", () => {
+  const result = parseArgs(["--verbose", "--eager", "hello", "there"], {});
+  assert.equal(result.verbose, true);
+  assert.equal(result.eager, true);
+  assert.equal(result.prompt, "hello there");
+});
+
+test("-v is equivalent to --verbose", () => {
+  assert.equal(parseArgs(["-v"], {}).verbose, true);
+});
+
+test("flags and --provider can be interleaved with the prompt in any order", () => {
+  const result = parseArgs(["hello", "--verbose", "--provider", "gemini", "there", "--eager"], {});
+  assert.equal(result.providerName, "gemini");
+  assert.equal(result.verbose, true);
+  assert.equal(result.eager, true);
+  assert.equal(result.prompt, "hello there");
+});
+
+test("no prompt args yields an empty prompt string (signals interactive mode)", () => {
+  assert.equal(parseArgs([], {}).prompt, "");
+  assert.equal(parseArgs(["--verbose"], {}).prompt, "");
+});
+
+test("--provider as the last arg with no value yields an invalid provider name, not a crash", () => {
+  // index.js's own PROVIDER_NAMES.includes() check catches this and errors
+  // cleanly — parseArgs itself must not throw.
+  const result = parseArgs(["--provider"], {});
+  assert.equal(result.providerName, undefined);
+});
