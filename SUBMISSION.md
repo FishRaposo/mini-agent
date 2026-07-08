@@ -162,12 +162,10 @@ claim worth being precise about too:
 
 ## How I verified this without a paid Anthropic API key
 
-Being upfront about this: I don't hold Anthropic API credits — I use Claude
-day to day through a subscription, not the raw API — and didn't want to buy
-credits solely for a one-off test I'd never use again. So I have **not**
-personally run this code against the real Claude Sonnet API before
-submitting. I verified it two other ways instead, and I want to be precise
-about what each does and doesn't prove:
+I use Claude daily through a subscription rather than the Anthropic API, so
+I don't have Anthropic API credits available. Rather than claim a
+verification I hadn't performed, I validated the harness two other ways
+instead, and I want to be precise about what each does and doesn't prove:
 
 1. **59 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
    suite mocks the Provider/Session boundary and scripts Sonnet-shaped
@@ -179,12 +177,12 @@ about what each does and doesn't prove:
    matching the SDK's shape. They do **not** prove what Sonnet will actually
    decide to do; no test can substitute for that.
 
-2. **A live run against the real, shipped CLI with `--provider gemini`** (no
-   card needed for a Gemini key in most regions). This is not a side script
-   — it's `node index.js --provider gemini "<prompt>"`, the exact command a
-   grader could run, just pointed at a different backend. I ran all four
-   demo prompts against it with a real external model making its own
-   tool-call decisions:
+2. **A live run against the real, shipped CLI with `--provider gemini`**,
+   using Gemini via its OpenAI-compatible endpoint. This is not a side
+   script — it's `node index.js --provider gemini "<prompt>"`, the exact
+   command a grader could run, just pointed at a different backend. I ran
+   all four demo prompts against it with a real external model making its
+   own tool-call decisions:
 
    | Prompt | Result |
    |---|---|
@@ -240,7 +238,6 @@ Bonus: `node index.js "help me organize the files in this folder"` activates
 `file-organizer`.
 
 Bonus: run the same prompts against the second provider — set
-`GEMINI_API_KEY` (free at [aistudio.google.com/apikey](https://aistudio.google.com/apikey))
+`GEMINI_API_KEY` (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey))
 and add `--provider gemini` to any command above. This is what I actually
-verified with, in lieu of paid Anthropic credits — see "How I verified this"
-above.
+verified with — see "How I verified this" above.
