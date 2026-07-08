@@ -52,6 +52,37 @@ with different blind spots than the one that wrote it. The `--help` /
 practice — a same-family review is more likely to share assumptions about
 "how the CLI is normally run" than to question them.
 
+I ran a second, broader adversarial review later — five dimensions this
+time (core logic in `skills.js`/`tools.js` specifically, since the first
+round concentrated on the new provider layer; security in the tool
+executors; a from-scratch re-check against the actual assignment
+requirements; cross-consistency across all six markdown docs; remaining
+test gaps), 20 agents total, every finding independently re-verified
+before being reported. It found four real, reproducible bugs I'd missed:
+`run_command` silently dropped stderr on success despite its own
+documented contract (execSync's return value is stdout-only — fixed by
+switching to `spawnSync`, which exposes both streams on every exit path);
+`fetch_url` had no timeout and could hang the CLI forever on an
+unresponsive URL (fixed with an `AbortController`); `extractSection()`'s
+heading detector wasn't aware of fenced code blocks, so a `#`-prefixed
+line inside a markdown example could get mistaken for a real heading and
+truncate `--eager` hints mid-content (latent — none of the three shipped
+skills trigger it, but it's a real defect in spec-layer logic, so I fixed
+it); and `discoverSkills()` had one unguarded `fs.readdirSync` call that
+would crash the whole CLI instead of degrading gracefully if `.skills`
+were ever a file instead of a directory. It also surfaced a real,
+undisclosed security gap (`fetch_url` has no destination restriction, and
+combined with "follow skill instructions exactly," a malicious third-party
+skill could direct it to exfiltrate prior tool output) and two doc
+precision issues (a stale line-count estimate; an "identical to before"
+claim that was true in substance but not literal, since two stderr
+diagnostic strings picked up a provider prefix) — both fixed above. Eight
+more findings were test-coverage gaps in currently-correct code; I closed
+all of them rather than triaging down to the "worth it" subset, since each
+was a few lines and the alternative was leaving a documented, known gap
+sitting in a take-home someone is specifically evaluating for thoroughness.
+`npm test` went from 79 to 91.
+
 ## Challenges / interesting parts
 
 - **Skill matching is the whole point — and the trap.** The obvious
@@ -121,7 +152,7 @@ practice — a same-family review is more likely to share assumptions about
   graded behavior is provable, not just asserted. The same claim is also
    pinned down by tests: the agent loop runs against a fake provider that
    records every step, so the suite asserts the skill body appears in
-   context only after a `use_skill` call — never before. `npm test`: 79
+   context only after a `use_skill` call — never before. `npm test`: 91
    offline tests (spec validation, the loop, every tool executor, both
    provider adapters, CLI flag parsing), no API key needed; see
    ARCHITECTURE.md for the testing strategy.
@@ -161,8 +192,23 @@ scope tight on purpose: no conversation persistence, no TypeScript migration,
 no support for the spec's experimental `allowed-tools` field, and no
 sandboxing of `run_command` beyond a timeout and output cap. Each of these is
 where I'd go next in a real product — but in a take-home they'd bury the
-core ~700 lines of harness code (`index.js` + `src/`) that actually answer
+core ~900 lines of harness code (`index.js` + `src/`) that actually answer
 the question.
+
+One more limitation worth naming explicitly rather than leaving implicit:
+`fetch_url` has no destination allowlist or confirmation step, and the
+system prompt instructs the model to follow an activated skill's
+instructions "exactly." Since skills are meant to be installable
+third-party content (that's the whole point of a registry — this project's
+own three skills are vendored from one), a compromised or malicious
+SKILL.md could in principle direct `fetch_url` at an attacker-controlled
+URL with prior tool output (file contents, command output) smuggled into
+the query string — a real, known agentic-tool exfiltration pattern, not
+unique to this codebase but not mitigated by it either. `fetch_url` does
+now have a timeout (see below), which bounds how long a bad request can
+hang the CLI, but that's not a fix for exfiltration — just for hangs. Out
+of scope for this take-home; worth flagging rather than pretending it
+isn't there.
 
 One item that *was* on this list originally — "no multi-provider
 abstraction" — I reversed. Here's why, honestly: it wasn't planned, and I
@@ -184,12 +230,17 @@ loop.
 Three things about how this was done, since "properly multi-provider" is a
 claim worth being precise about too:
 
-- **The default is unchanged.** `agent.js`'s `createSession()` defaults to
-  the `anthropic` provider, and `index.js` requires zero flags to get
-  identical behavior to before — `ANTHROPIC_API_KEY` set, `node index.js
-  "prompt"`, done. The assignment requires a Sonnet-powered CLI; adding a
-  second provider doesn't get to compromise that, so it's strictly additive,
-  opt-in via `--provider gemini` or `MINI_AGENT_PROVIDER=gemini`.
+- **The default is unchanged in substance.** `agent.js`'s `createSession()`
+  defaults to the `anthropic` provider, and `index.js` requires zero flags —
+  `ANTHROPIC_API_KEY` set, `node index.js "prompt"`, done: same model, same
+  required env var, same stdout, same flags. Being precise rather than
+  saying "identical": two stderr diagnostic strings *did* pick up a
+  `provider: anthropic` prefix when this abstraction landed (the startup
+  skill-count line and the missing-key error), purely cosmetic and not
+  asserted by any test, but a literal diff against the pre-provider
+  codebase would show them. The assignment requires a Sonnet-powered CLI;
+  adding a second provider doesn't get to compromise that, so it's strictly
+  additive, opt-in via `--provider gemini` or `MINI_AGENT_PROVIDER=gemini`.
 - **The abstraction is intentionally thin.** A provider is a factory
   returning `{ name, createSession({system, tools}) }`; a session exposes
   one method, `step(input) -> {text, toolCalls}`. No plugin registry beyond a
@@ -243,7 +294,7 @@ architectural point with zero incremental setup. Rather than claim a
 verification I hadn't performed, I validated the harness two other ways
 instead, and I want to be precise about what each does and doesn't prove:
 
-1. **79 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
+1. **91 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
    suite mocks the Provider/Session boundary and scripts Sonnet-shaped
    responses (tool-use requests, end-turn replies); the Anthropic adapter is
    separately tested against a fake SDK client for its specific

@@ -70,9 +70,11 @@ providers/*.js    the ONLY code that knows a specific model's wire format:
       ▼
 tools.js          use_skill    → loadSkillInstructions() (level 2 crossing,
                                  logged as "[skill activated: …]" on stderr)
-                  run_command  → execSync, 30s timeout, output truncated at 20k chars
+                  run_command  → spawnSync, 30s timeout, combined stdout+stderr
+                                 on every exit path, output truncated at 20k chars
                   read_file    → fs read, truncated
-                  fetch_url    → global fetch, truncated
+                  fetch_url    → global fetch, 30s AbortController timeout,
+                                 truncated
 ```
 
 Conversation history lives entirely inside the Session (closed over by each
@@ -184,6 +186,24 @@ text so the model can react. Provider-agnostic — this file needed zero
 changes when the provider abstraction was added, which is itself evidence
 the layering was right from the start.
 
+`run_command` uses `spawnSync` rather than `execSync` specifically so both
+stdout and stderr are captured on *every* exit path — `execSync`'s return
+value is stdout-only, which silently dropped stderr on a successful command
+despite the tool's own description promising combined output (a real bug an
+adversarial review caught; fixed by switching APIs rather than patching
+around it). `fetch_url` has a 30s `AbortController`-based timeout, matching
+`run_command`'s cap — before this it could hang the whole CLI indefinitely
+on an unresponsive URL, since `MAX_ITERATIONS` never gets a chance to fire
+on a single stuck `await`.
+
+`fetch_url` has no destination allowlist or confirmation step. Combined with
+the system prompt's "follow an activated skill's instructions exactly," a
+malicious or compromised third-party SKILL.md could direct it to exfiltrate
+prior tool output via a crafted URL. This is a known class of risk for any
+tool-use agent that both reads local data and makes outbound network calls
+on a model's instruction, not something specific to this codebase's design —
+disclosed explicitly in SUBMISSION.md rather than silently left unaddressed.
+
 ## Error handling philosophy
 
 The loop should degrade, never die, mid-conversation:
@@ -191,8 +211,10 @@ The loop should degrade, never die, mid-conversation:
 | Failure | Behavior |
 |---|---|
 | Invalid SKILL.md | skipped at discovery with a stderr warning |
+| Skills root exists but isn't a directory | skipped with a stderr warning, not a crash |
 | Unknown skill name in `use_skill` | error string returned to the model |
-| Shell command fails / times out | `Command failed: …` + captured output, model decides what next |
+| Shell command fails / times out | `Command failed: …` + combined stdout+stderr, model decides what next |
+| `fetch_url` hangs past 30s | aborted, `Fetch failed: timed out after 30s` returned instead of hanging forever |
 | Tool executor throws | `is_error: true` tool result, loop continues |
 | Model loops on tools | hard cap at 15 iterations |
 | Missing API key (per selected provider) | friendly startup error naming the exact env var, exit 1 (before skill discovery or any SDK/HTTP construction) |
@@ -202,7 +224,7 @@ The loop should degrade, never die, mid-conversation:
 
 ## Testing strategy
 
-`npm test` — 79 tests, all offline, no API key. Node's built-in runner
+`npm test` — 91 tests, all offline, no API key. Node's built-in runner
 (`node:test`), fixtures in per-test temp dirs, nothing global.
 
 | Suite | What it proves | How |

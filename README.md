@@ -156,8 +156,11 @@ for the reasoning.
 
 The assignment requires a Sonnet-powered CLI, so **Anthropic is the default
 and needs zero flags** — `ANTHROPIC_API_KEY` set, `node index.js "prompt"`,
-done, identical to a single-provider build. A second provider, Google
-Gemini, is also implemented — opt-in via a flag or env var:
+done, same model/env var/flags as a single-provider build would have (two
+stderr diagnostic messages now name the active provider — cosmetic, stdout
+and behavior are unaffected; see SUBMISSION.md for the precise claim). A
+second provider, Google Gemini, is also implemented — opt-in via a flag or
+env var:
 
 ```bash
 node index.js --provider gemini "new to this project what should i do"
@@ -206,7 +209,7 @@ disclosure levels map onto the code.
 npm test
 ```
 
-79 tests, fully offline — no API key required. The skills layer is tested
+91 tests, fully offline — no API key required. The skills layer is tested
 against real fixture files (spec validation rules, lazy loading, BOM/CRLF
 tolerance); the agent loop runs against a **fake provider** that records
 every step, so the tests assert on what actually entered the model's
