@@ -134,23 +134,39 @@ message.
 
 ### `src/providers/` — the only model-specific code
 See the contract documented at the top of `providers/index.js`: a provider
-is `{ name, createSession({system, tools}) }`; a session is one method,
-`step(input) -> {text, toolCalls}`. Two implementations:
+is `{ name, requiredEnvVar?, createSession({system, tools}) }`; a session is
+one method, `step(input) -> {text, toolCalls}`. Two implementations:
 - **`anthropic.js`** (required default) — wraps `@anthropic-ai/sdk`,
   streams text via `.on("text")`, translates Anthropic's content blocks
   (`tool_use`/`text`) to the normalized shape. Accepts an injected `client`
   for tests.
 - **`gemini.js`** (opt-in, `--provider gemini`) — talks to Gemini's
   OpenAI-compatible endpoint over plain `fetch` (no new dependency),
-  translating tool defs (`input_schema` → `parameters`) and messages
-  (`tool_result` blocks → `role: "tool"` messages) both ways. Not streamed
-  at the HTTP level — `onText` fires once with the full response. Accepts
-  an injected `fetchImpl` for tests. Exists to make the verification story
-  in SUBMISSION.md honest rather than asserted — see there for the full
-  reasoning on why this was built at all.
+  translating tool defs (`input_schema` → `parameters`) both ways. Not
+  streamed at the HTTP level — `onText` fires once with the full response.
+  Accepts an injected `fetchImpl` for tests. Exists to make the
+  verification story in SUBMISSION.md honest rather than asserted — see
+  there for the full reasoning on why this was built at all. Tool results
+  become `role: "tool"` messages — but OpenAI's tool message has no
+  dedicated error field the way Anthropic's `tool_result` has `is_error`,
+  so a failed result's `content` is prefixed `[ERROR] ` rather than the
+  signal being silently dropped (an adversarial review of this refactor
+  caught the drop before it shipped; see the note below).
 - **`index.js`** — a two-entry registry (`createProvider(name)`), defaulting
   to `anthropic` so zero-flag CLI behavior is unchanged from before this
-  abstraction existed.
+  abstraction existed. Each provider's own `requiredEnvVar` is the single
+  source of truth `index.js`'s startup preflight check reads — there is no
+  second, hand-maintained env-var map to keep in sync.
+
+Both adapters hold their conversation history in a closure-scoped array
+that a `step()` call mutates directly. A failed call (network error, bad
+key, non-OK HTTP status) rolls that mutation back — the pushed
+user/tool-result message(s) are removed — before rethrowing, so a session
+stays valid for the next `step()` call rather than accumulating an
+unanswered turn that would either get rejected by the real API (Anthropic
+requires strict role alternation) or silently corrupt later requests
+(Gemini's endpoint doesn't enforce alternation, so without the rollback
+this would fail silently rather than loudly).
 
 `buildTools(skills)` still emits Anthropic-shaped tool defs (`input_schema`)
 regardless of provider — that's the canonical shape since Anthropic remains
@@ -180,10 +196,11 @@ The loop should degrade, never die, mid-conversation:
 | Missing API key (per selected provider) | friendly startup error naming the exact env var, exit 1 (before skill discovery or any SDK/HTTP construction) |
 | Unknown `--provider` name | friendly startup error listing valid names, exit 1 |
 | Gemini HTTP error (rate limit, auth, etc.) | descriptive error including the HTTP status, surfaced like any other failure |
+| A `step()` call fails (either provider) | the message(s) it had queued into session history are rolled back before the error propagates, so the session stays valid for the next call instead of accumulating an unanswered turn |
 
 ## Testing strategy
 
-`npm test` — 59 tests, all offline, no API key. Node's built-in runner
+`npm test` — 77 tests, all offline, no API key. Node's built-in runner
 (`node:test`), fixtures in per-test temp dirs, nothing global.
 
 | Suite | What it proves | How |
@@ -191,9 +208,10 @@ The loop should degrade, never die, mid-conversation:
 | `test/skills.test.js` | spec conformance: frontmatter validation rules, lazy body loading, BOM/CRLF tolerance, hint extraction boundaries | real files in temp `.skills/` trees |
 | `test/agent.test.js` | the graded behavior: metadata-only system prompt, body enters context only after `use_skill`, multi-tool dispatch, `isError` flow, iteration cap, history preserved by session reuse | fake provider (`test/helpers.js`) that replays scripted `{text, toolCalls}` responses and records every `createSession`/`step` call, so tests assert on *what actually entered context* |
 | `test/tools.test.js` | tool schemas (enum of skill names, `use_skill` omitted with zero skills) and every executor including failure, empty-output, and truncation paths | real `node -e` subprocesses; `fetch` stubbed |
-| `test/providers/anthropic.test.js` | the Anthropic adapter's translation logic: content blocks → normalized `{text, toolCalls}`, system/tools sent on every request, tool results → `tool_result` blocks, missing-key error | injected fake SDK client mimicking `messages.stream()` |
-| `test/providers/gemini.test.js` | the Gemini adapter's translation logic: OpenAI-shaped response → normalized shape, tool defs `input_schema` → `parameters`, system-prompt-once-per-conversation, missing-key and HTTP-error handling | injected fake `fetch` |
+| `test/providers/anthropic.test.js` | the Anthropic adapter's translation logic: content blocks → normalized `{text, toolCalls}`, system/tools sent on every request, tool results → `tool_result` blocks, a chained tool_use→tool_result round trip produces correctly alternating history, a failed call rolls back rather than corrupting the next one, missing-key error | injected fake SDK client mimicking `messages.stream()`, including one that fails on a scripted call |
+| `test/providers/gemini.test.js` | the Gemini adapter's translation logic: OpenAI-shaped response → normalized shape, tool defs `input_schema` → `parameters`, system-prompt-once-per-conversation, a chained tool_calls→tool-result round trip, failed-call rollback, a failed tool result is marked `[ERROR]` (since OpenAI's tool message has no error field), mixed text+tool_calls in one response, missing-key and HTTP-error handling | injected fake `fetch`, including one that rejects on a scripted call |
 | `test/providers/index.test.js` | the registry: known names resolve, anthropic is the default, unknown names throw with a helpful message, resolution doesn't require a key (lazy) | direct calls |
+| `test/index.test.js` | the CLI's argument parsing: `--provider` flag vs. `MINI_AGENT_PROVIDER` precedence, flag/value removed from the prompt regardless of position, boolean flags never leak into the prompt | `parseArgs()`, exported from `index.js` specifically to be unit-testable without spawning a subprocess (an `import.meta.url` guard keeps `main()` from running on import) |
 
 The mock lives at the **Session boundary** (`step(input) -> {text,
 toolCalls}`) rather than any one SDK's shape — `fakeProvider()` is a single
@@ -221,7 +239,9 @@ real Claude API.
 
 **Add a skill:** drop a spec-valid folder in `.skills/` — no code changes.
 **Add a tool:** one schema entry in `buildTools()`, one case in `executeTool()`.
-**Add a provider:** implement `{ name, createSession({system, tools}) }` in a
-new `src/providers/*.js` (see `anthropic.js`/`gemini.js` for the shape),
-register it in `providers/index.js`'s `REGISTRY`. Nothing else changes.
+**Add a provider:** implement `{ name, requiredEnvVar?, createSession({system, tools}) }`
+in a new `src/providers/*.js` (see `anthropic.js`/`gemini.js` for the shape),
+register it in `providers/index.js`'s `REGISTRY`. Nothing else changes —
+`index.js`'s preflight check reads `requiredEnvVar` off the resolved
+provider, not a separate list.
 **Swap the welcome-me variant:** see [variants/README.md](variants/README.md).

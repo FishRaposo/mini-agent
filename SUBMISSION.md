@@ -159,6 +159,28 @@ claim worth being precise about too:
   content blocks, Gemini's OpenAI-compat tool_calls) is tested separately
   and directly, in `test/providers/`, against injected fake SDK clients /
   fetch — no network, no keys, for either provider.
+- **I didn't trust it just because tests were green.** A provider that
+  manages its own conversation-history state is exactly the kind of change
+  where a bug hides behind passing tests, since the existing suite never
+  exercised what happens when a call on a *reused* session fails partway
+  through. Before calling this done, I ran an adversarial review over the
+  diff — three independent passes (correctness, cross-provider consistency,
+  test-coverage gaps), each finding re-verified by a separate skeptical
+  pass before I trusted it. It found two real bugs, not nitpicks: both
+  adapters pushed the user/tool-result message into session history
+  *before* the network call with no rollback on failure, so a single
+  transient error (a rate limit, a dropped connection) would corrupt that
+  session for every later turn — silently on Gemini's side, since its
+  endpoint doesn't reject the resulting broken message history the way
+  Anthropic's does. It also caught Gemini silently dropping the `isError`
+  flag on failed tool results, an asymmetry the Anthropic adapter didn't
+  have. I fixed both (a rollback on failed `step()` calls in both adapters;
+  an explicit `[ERROR]` marker for Gemini, since OpenAI's tool-message
+  format has no dedicated error field to carry the flag in) and closed the
+  coverage gaps the review also surfaced — a chained tool-call round trip,
+  the exact `--verbose` output format both README and this doc quote as
+  evidence, and the CLI's own flag-parsing logic all had zero tests before
+  this pass. `npm test` is now 77 tests, not 65.
 
 ## How I verified this without a paid Anthropic API key
 
@@ -167,7 +189,7 @@ I don't have Anthropic API credits available. Rather than claim a
 verification I hadn't performed, I validated the harness two other ways
 instead, and I want to be precise about what each does and doesn't prove:
 
-1. **59 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
+1. **77 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
    suite mocks the Provider/Session boundary and scripts Sonnet-shaped
    responses (tool-use requests, end-turn replies); the Anthropic adapter is
    separately tested against a fake SDK client for its specific
