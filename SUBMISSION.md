@@ -1,0 +1,117 @@
+# Submission Notes
+
+## Time spent
+
+<!-- TODO(Vinicius): fill in honestly before submitting, e.g. "~4 hours across two evenings" -->
+
+## Challenges / interesting parts
+
+- **Skill matching is the whole point — and the trap.** The obvious
+  implementation is keyword matching on the prompt ("new to this project" →
+  welcome-me). But the Agent Skills spec is built around *progressive
+  disclosure*: the model itself matches requests to skills using only the
+  `description` frontmatter, and the full SKILL.md is loaded only after that
+  decision. I implemented it as a `use_skill` tool — the system prompt carries
+  just name + description for every skill, and Claude pulls in the body on
+  demand. This is also what makes the negative case work: "what's the weather?"
+  never loads welcome-me into context, which you can verify because the CLI
+  logs every `[skill activated: ...]` to stderr.
+
+- **The example flow is not the spec — the SKILL.md is.** The assignment
+  email's example shows the header `> Welcome to our agent!`, but the official
+  `welcome-me` skill in the CommandCodeAI/agent-skills registry has a HARD
+  REQUIREMENT of `> Welcome to our Command Code assignment agent!`. Since the
+  whole point of a skill is that the agent follows its instructions, I vendored
+  the registry's SKILL.md verbatim and let the agent obey the file — whatever
+  the file says wins over the example. (Swap the SKILL.md and the behavior
+  follows; nothing is hardcoded in the agent.) Because the two readings
+  genuinely conflict, I shipped both: the registry version is active in
+  `.skills/welcome-me/`, and a flexible variant matching the email's example
+  flow (its header, plus real onboarding — read the README, orient the user,
+  suggest a first step) lives in `variants/welcome-me/` with a one-command
+  swap. The reasoning for the default is documented in `variants/README.md`.
+
+- **Semantic matching had to survive paraphrases.** The welcome-me description
+  mentions "new" and "welcome", but the test prompt is "new to this project
+  what should i do" — no keyword table would generalize safely. Model-driven
+  matching handles it because Claude reads intent, not tokens.
+
+- **Spec details that are easy to miss.** The `name` field has real
+  constraints (lowercase, single hyphens, must match the directory name), so I
+  validate frontmatter on discovery and skip invalid skills with a warning
+  instead of crashing. A fun real-world bug: files saved by Windows editors can
+  start with a UTF-8 BOM, which silently breaks naive `^---` frontmatter
+  detection — the parser strips it.
+
+- **Registry skills need real tools.** The skills aren't just text:
+  changelog-generator needs to run `git log`, and file-organizer needs to
+  inspect directories. So the agent ships small `run_command`, `read_file`,
+  and `fetch_url` tools — which also serve as the spec's level-3 disclosure
+  (resources loaded on demand).
+
+- **Making the negative case observable.** "welcome-me should NOT be loaded
+  into context" is an architectural claim that's invisible in normal output,
+  so I added a `--verbose` flag that prints a per-turn context report: system
+  prompt size (metadata only) and exactly which skill bodies entered context.
+  On unrelated prompts it reads "skill bodies loaded into context: none" — the
+  graded behavior is provable, not just asserted. The same claim is also
+  pinned down by tests: the agent loop runs against a mocked SDK client that
+  records every request, so the suite asserts the skill body appears in
+  context only after a `use_skill` call — never before. `npm test`: 39
+  offline tests (spec validation, the loop, every tool executor), no API key
+  needed; see ARCHITECTURE.md for the testing strategy.
+
+- **An experiment beyond the spec: `--eager` activation hints.** Reading the
+  spec's progressive disclosure model closely, I noticed a gap between the
+  first two tiers. Level 1 (name + description, always loaded) is ~100 tokens
+  per skill; level 2 (the full SKILL.md body, loaded on activation) can be
+  thousands. The disclosure ladder jumps straight from one to the other, and
+  there's real headroom in between: you can improve *activation accuracy*
+  without paying body-sized context. Most skills even ship their best
+  matching signal in a "When to Use" section — but it sits at level 2, one
+  tier too deep to influence the activation decision it was written for. So I
+  designed an opt-in "level 1.5" that fills the gap: pre-load each skill's
+  activation-relevant content (its "When to Use" section and `compatibility`
+  field — never license/author/version, which carry no matching signal, and
+  never the instruction body).
+  It's opt-in rather than default for two reasons. Token burn is the boring
+  one (linear, ~70 tokens per skill). The real one is context poisoning:
+  eager mode promotes third-party skill text from behind the activation gate
+  into the system prompt, where it reads with high authority on every turn —
+  a malicious or just badly-written trigger section can now bias matching
+  itself. That's acceptable for a curated skill set you've vetted, and wrong
+  as a default for arbitrary installed skills. With curation, it pays off in
+  the mid-range: too few skills and it buys nothing, too many and context
+  pressure pushes the other way (toward retrieval over even the metadata).
+
+## What I deliberately did NOT build
+
+Since the assignment says this isn't meant to be production-ready, I kept the
+scope tight on purpose: no multi-provider abstraction, no conversation
+persistence, no TypeScript migration, no support for the spec's experimental
+`allowed-tools` field, and no sandboxing of `run_command` beyond a timeout and
+output cap. Each of these is where I'd go next in a real product — but in a
+take-home they'd bury the ~300 lines that actually answer the question.
+
+## Demo instructions
+
+Single command to run (from the project root, Node 20+):
+
+```bash
+npm install && ANTHROPIC_API_KEY=sk-ant-... node index.js "new to this project what should i do"
+```
+
+Prompts to test:
+
+1. `node index.js "new to this project what should i do"`
+   → activates `welcome-me`; output starts with
+   `> Welcome to our Command Code assignment agent!`
+2. `node index.js "create a changelog from the recent commits"`
+   → activates `changelog-generator`, reads git history, writes release notes
+   (run inside any git repository — this one, once cloned, works)
+3. `node index.js "what's the weather?"`
+   → no skill activated (no `[skill activated: ...]` log line); the skill body
+   is never loaded into context
+
+Bonus: `node index.js "help me organize the files in this folder"` activates
+`file-organizer`.

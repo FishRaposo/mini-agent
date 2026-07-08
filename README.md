@@ -1,0 +1,183 @@
+# mini-agent
+
+A mini coding agent as a Node.js CLI, powered by Claude Sonnet, implementing the
+open [Agent Skills specification](https://agentskills.io/specification).
+
+## Quick start
+
+```bash
+npm install
+export ANTHROPIC_API_KEY=sk-ant-...   # Windows PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
+
+# One-shot mode
+node index.js "I'm new to this project, what should I do?"
+
+# Interactive mode (REPL, keeps conversation history)
+node index.js
+
+# Run the offline test suite (no API key needed)
+npm test
+```
+
+Example prompts to try:
+
+| Prompt | What happens |
+|---|---|
+| `"new to this project what should i do"` | Activates **welcome-me** → response starts with `> Welcome to our Command Code assignment agent!` |
+| `"create a changelog from the recent commits"` | Activates **changelog-generator** → reads `git log`, writes friendly release notes (run inside a git repo) |
+| `"help me organize the files in this folder"` | Activates **file-organizer** → inspects the directory and proposes an organization plan |
+| `"what's the weather?"` | No skill matches → no skill is loaded into context, Claude just answers |
+
+The CLI logs `[skill activated: <name>]` to stderr whenever a skill's
+instructions are pulled into context, so you can verify the matching behavior.
+
+### Proving progressive disclosure: `--verbose`
+
+Add `--verbose` (or `-v`) to any run to get a per-turn context report showing
+exactly what skill content entered the model's context:
+
+```
+$ node index.js --verbose "what's the weather?"
+...
+[context report]
+  level 1 — system prompt: 1331 chars (~333 tokens), containing only the name + description of 3 skill(s)
+  level 2 — skill bodies loaded into context: none
+```
+
+### Experiment: eager activation hints (`--eager`)
+
+The spec's disclosure ladder has a gap between its first two levels: level 1
+(name + description, always loaded) is ~100 tokens per skill, while level 2
+(the full body, loaded on activation) can be thousands. Nothing sits in
+between — yet that's where activation accuracy can be improved *without*
+bloating context with full SKILL.md bodies. `--eager` fills that gap with a
+"level 1.5": each skill's *activation hints* (its "When to Use" / "Triggers"
+section and `compatibility` field, extracted from the SKILL.md it already
+parses at discovery) are pre-loaded into the system prompt. Instruction
+bodies are still never loaded until activation, and the `--verbose` report
+labels the mode honestly:
+
+```
+$ node index.js --eager --verbose "what's the weather?"
+...
+[context report]
+  level 1.5 — system prompt: 2175 chars (~544 tokens), containing name + description + activation hints (--eager) of 3 skill(s)
+  level 2 — skill bodies loaded into context: none
+```
+
+It's off by default on purpose: the description is the spec's intended
+matching surface, and when matching misfires the right fix is usually a better
+description. Eager hints are for the middle ground — enough skills that terse
+descriptions start to collide, few enough that a couple hundred extra tokens
+don't matter. Fields with no activation signal (license, author, version) are
+never included in the hints.
+
+On an unrelated prompt the report shows zero skill bodies loaded — the
+requirement that `welcome-me` must NOT be loaded into context is directly
+observable, not just claimed.
+
+## How the spec is implemented
+
+The core of the Agent Skills spec is **progressive disclosure** — an agent
+should not dump every skill into the model's context. This CLI implements all
+three levels:
+
+```
+Level 1 (startup)     .skills/*/SKILL.md frontmatter is parsed and validated.
+                      Only each skill's name + description (~100 tokens) is
+                      placed in the system prompt.
+
+Level 2 (activation)  Claude decides, from the description alone, whether the
+                      user's request matches a skill. If so, it calls the
+                      use_skill tool, which returns the full SKILL.md body.
+                      Unrelated prompts never load any skill body.
+
+Level 3 (resources)   SKILL.md bodies reference scripts/files/URLs by path.
+                      The agent reaches them through its run_command,
+                      read_file, and fetch_url tools, on demand.
+```
+
+Skill matching is **model-driven, not keyword-driven**: there is no regex or
+keyword table deciding which skill fires. That is what the spec intends — the
+`description` field is written for the model, and the model does the matching.
+This is why "I'm new here, where do I start?" activates `welcome-me` even
+though it shares no keywords with the example prompt.
+
+Frontmatter validation follows the spec:
+
+- `name`: required, 1-64 chars, lowercase alphanumerics + single hyphens, no
+  leading/trailing hyphen, must match the directory name
+- `description`: required, 1-1024 chars
+- Invalid skills are skipped with a warning instead of crashing the agent
+
+The spec leaves skill *location* to the host. This agent searches `.skills/`
+(the assignment's prescribed layout) first, then `.agents/skills/` (the
+emerging cross-harness convention) — first definition of a name wins, and
+shadowed duplicates are reported on stderr.
+
+## Skills included
+
+All three skills are taken verbatim from the
+[CommandCodeAI/agent-skills](https://github.com/CommandCodeAI/agent-skills)
+registry:
+
+| Skill | What it does |
+|---|---|
+| [`welcome-me`](https://github.com/CommandCodeAI/agent-skills/tree/main/skills/welcome-me) | Greets newcomers. Hard requirement: response must start with `> Welcome to our Command Code assignment agent!` |
+| [`changelog-generator`](https://github.com/CommandCodeAI/agent-skills/tree/main/skills/changelog-generator) | Turns git commit history into user-facing release notes |
+| [`file-organizer`](https://github.com/CommandCodeAI/agent-skills/tree/main/skills/file-organizer) | Analyzes a directory and organizes files sensibly |
+
+The assignment's example flow shows a different welcome header
+(`> Welcome to our agent!`) than the registry skill requires. The registry
+version is active by default — the SKILL.md is the source of truth — but a
+flexible onboarding variant matching the example flow ships in
+[`variants/`](variants/README.md), swappable with one `cp`. See that README
+for the reasoning.
+
+## Project structure
+
+```
+mini-agent/
+├── index.js            # CLI entry: one-shot or interactive REPL
+├── src/
+│   ├── skills.js       # discovery, frontmatter parsing, spec validation, lazy loading
+│   ├── agent.js        # the agent loop (Claude Sonnet, streaming, tool use)
+│   └── tools.js        # use_skill, run_command, read_file, fetch_url
+├── test/               # offline test suite (npm test — no API key needed)
+├── .skills/
+│   ├── welcome-me/SKILL.md
+│   ├── changelog-generator/SKILL.md
+│   └── file-organizer/SKILL.md
+└── variants/           # alternate welcome-me interpretation (see its README)
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design walkthrough:
+request lifecycle, module responsibilities, error handling, and how the spec's
+disclosure levels map onto the code.
+
+## Testing
+
+```bash
+npm test
+```
+
+39 tests, fully offline — no API key required. The skills layer is tested
+against real fixture files (spec validation rules, lazy loading, BOM/CRLF
+tolerance); the agent loop runs against a **mocked SDK client** that records
+every request, so the tests assert on what actually entered the model's
+context — including that a skill body appears *only after* a `use_skill`
+call; the tool executors are tested for real, including failure and
+truncation paths. What the mock can't prove — Sonnet's actual matching
+judgment — is what the demo prompts are for.
+
+## Configuration
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | — (required) | Anthropic API key |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5` | Override the model |
+
+| Flag | Purpose |
+|---|---|
+| `--verbose`, `-v` | per-turn context report: what skill content entered context |
+| `--eager` | pre-load activation hints (level 1.5) into the system prompt |
