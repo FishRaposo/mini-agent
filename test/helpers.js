@@ -1,12 +1,14 @@
 /**
- * Shared test helpers: throwaway .skills/ fixtures and a fake Anthropic client.
+ * Shared test helpers: throwaway .skills/ fixtures and a fake Provider.
  *
- * The fake client implements the two SDK surfaces the agent loop touches —
- * `messages.stream(request)` returning an object with `.on("text", cb)` and
- * `.finalMessage()` — so runTurn() can be exercised end-to-end offline. Every
- * request the loop sends is recorded on `client.requests`, which lets tests
- * assert on what actually entered the model's context (system prompt,
- * message history, tool results).
+ * fakeProvider() implements the same Provider/Session contract real
+ * providers do (see src/providers/index.js): createSession({system, tools})
+ * -> { step(input) -> {text, toolCalls} }. It's injected via createSession()'s
+ * `provider` option, so runTurn() tests exercise the real production loop
+ * against scripted, provider-agnostic responses — no SDK-shaped fixtures
+ * needed. Every createSession() call and every step() call is recorded, so
+ * tests can assert on exactly what a real provider would have been asked to
+ * send (system, tools, and the sequence of turns).
  */
 
 import fs from "node:fs";
@@ -27,50 +29,38 @@ export function makeProject(skillFiles, baseDir = ".skills", root = null) {
 }
 
 /**
- * A fake Anthropic client that replays scripted responses in order. When the
- * script runs out, the last response repeats (useful for loop-cap tests).
+ * A fake provider that replays scripted { text, toolCalls } responses in
+ * order, per session, per step. When the script runs out, the last response
+ * repeats (useful for loop-cap tests).
  */
-export function fakeClient(responses) {
-  const requests = [];
+export function fakeProvider(responses) {
+  const sessions = []; // one entry per createSession() call: { system, tools, steps }
   return {
-    requests,
-    messages: {
-      stream(request) {
-        requests.push(structuredClone(request));
-        const i = Math.min(requests.length - 1, responses.length - 1);
-        const response = responses[i];
-        return {
-          on(event, callback) {
-            if (event === "text") {
-              for (const block of response.content) {
-                if (block.type === "text" && block.text) callback(block.text);
-              }
-            }
-            return this;
-          },
-          async finalMessage() {
-            return response;
-          },
-        };
-      },
+    name: "fake",
+    sessions,
+    createSession({ system, tools }) {
+      const record = { system, tools, steps: [] };
+      sessions.push(record);
+      return {
+        async step(input) {
+          record.steps.push(input);
+          const i = Math.min(record.steps.length - 1, responses.length - 1);
+          return responses[i];
+        },
+      };
     },
   };
 }
 
 /** A final assistant response (ends the agent loop). */
 export function endTurn(text = "") {
-  return { stop_reason: "end_turn", content: [{ type: "text", text }] };
+  return { text, toolCalls: [] };
 }
 
 /** An assistant response requesting one or more tool calls. */
 export function toolUse(...calls) {
   return {
-    stop_reason: "tool_use",
-    content: calls.map(({ name, input, id }, i) => ({
-      type: "tool_use",
-      id: id ?? `tu_${i + 1}`,
-      name,
-      input,
-    })),
+    text: "",
+    toolCalls: calls.map(({ name, input, id }, i) => ({ id: id ?? `tu_${i + 1}`, name, input })),
   };
 }

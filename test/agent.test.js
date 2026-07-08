@@ -1,5 +1,7 @@
 /**
- * Tests for the agent loop, run against a fake SDK client (no API key).
+ * Tests for the agent loop, run against a fake Provider (no API key, no
+ * network). This is the real production loop (createSession + runTurn) with
+ * only the model backend swapped out — see helpers.js.
  *
  * These cover the behavior the assignment grades: the system prompt carries
  * skill metadata only, skill bodies enter context exclusively through a
@@ -8,9 +10,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSystemPrompt, runTurn, setClient } from "../src/agent.js";
+import { buildSystemPrompt, createSession, runTurn } from "../src/agent.js";
 import { discoverSkills } from "../src/skills.js";
-import { endTurn, fakeClient, makeProject, toolUse } from "./helpers.js";
+import { endTurn, fakeProvider, makeProject, toolUse } from "./helpers.js";
 
 // A sentinel that must never appear in context unless the skill is activated.
 const SECRET = "SECRET-INSTRUCTIONS-do-not-load-eagerly";
@@ -56,114 +58,111 @@ test("eager mode adds activation hints to the system prompt — still not the bo
   );
 });
 
+test("createSession reports the injected provider's name", () => {
+  const skills = testSkills();
+  const session = createSession(skills, { provider: fakeProvider([endTurn()]) });
+  assert.equal(session.providerName, "fake");
+});
+
 test("unrelated prompt: model answers directly, skill body never enters context", async () => {
   const skills = testSkills();
-  const client = fakeClient([endTurn()]);
-  setClient(client);
+  const provider = fakeProvider([endTurn()]);
+  const session = createSession(skills, { provider });
 
-  const messages = await runTurn("what's the weather?", [], skills);
+  await runTurn(session, "what's the weather?", skills);
 
-  assert.equal(client.requests.length, 1, "no tool round-trips");
-  const request = client.requests[0];
-  assert.ok(!JSON.stringify(request).includes(SECRET), "context is body-free");
-  assert.equal(request.messages.at(-1).content, "what's the weather?");
-  // History: the user prompt + the assistant reply, nothing else.
-  assert.deepEqual(
-    messages.map((m) => m.role),
-    ["user", "assistant"]
-  );
+  assert.equal(provider.sessions.length, 1, "one session, created once");
+  const [record] = provider.sessions;
+  assert.equal(record.steps.length, 1, "no tool round-trips");
+  assert.ok(!JSON.stringify(record).includes(SECRET), "context is body-free");
+  assert.equal(record.steps[0], "what's the weather?");
 });
 
 test("matching prompt: use_skill loads the body, and only then it enters context", async () => {
   const skills = testSkills();
-  const client = fakeClient([
+  const provider = fakeProvider([
     toolUse({ name: "use_skill", input: { name: "my-skill" } }),
     endTurn(),
   ]);
-  setClient(client);
+  const session = createSession(skills, { provider });
 
-  const messages = await runTurn("do the thing", [], skills);
+  await runTurn(session, "do the thing", skills);
 
-  // First request: body absent. Second request: body present as a tool result.
-  assert.ok(!JSON.stringify(client.requests[0]).includes(SECRET));
-  assert.ok(JSON.stringify(client.requests[1]).includes(SECRET));
+  const [record] = provider.sessions;
+  // system + tools (bound once at session creation) must never carry the body.
+  assert.ok(!JSON.stringify({ system: record.system, tools: record.tools }).includes(SECRET));
+  // Step 1 is the raw user prompt: body absent. Step 2 is the tool results: body present.
+  assert.ok(!JSON.stringify(record.steps[0]).includes(SECRET), "first step must be body-free");
+  assert.ok(JSON.stringify(record.steps[1]).includes(SECRET), "second step must carry the body");
 
-  const toolResult = messages.find((m) => Array.isArray(m.content))
-    ? messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []))
-        .find((b) => b.type === "tool_result")
-    : null;
-  assert.ok(toolResult, "a tool_result message must be in the history");
-  assert.equal(toolResult.tool_use_id, "tu_1");
-  assert.match(toolResult.content, new RegExp(SECRET));
-  assert.notEqual(toolResult.is_error, true);
+  const [result] = record.steps[1];
+  assert.equal(result.id, "tu_1");
+  assert.match(result.content, new RegExp(SECRET));
+  assert.notEqual(result.isError, true);
 });
 
-test("multiple tool calls in one response get results in order, in one message", async () => {
+test("multiple tool calls in one response get results in order, in one step", async () => {
   const skills = testSkills();
-  const client = fakeClient([
+  const provider = fakeProvider([
     toolUse(
       { name: "use_skill", input: { name: "my-skill" }, id: "tu_a" },
       { name: "use_skill", input: { name: "no-such-skill" }, id: "tu_b" }
     ),
     endTurn(),
   ]);
-  setClient(client);
+  const session = createSession(skills, { provider });
 
-  const messages = await runTurn("do things", [], skills);
-  const resultMessage = messages.find(
-    (m) => m.role === "user" && Array.isArray(m.content)
-  );
+  await runTurn(session, "do things", skills);
 
-  assert.equal(resultMessage.content.length, 2);
-  assert.deepEqual(
-    resultMessage.content.map((b) => b.tool_use_id),
-    ["tu_a", "tu_b"]
-  );
-  assert.match(resultMessage.content[1].content, /no skill named/);
+  const [record] = provider.sessions;
+  const results = record.steps[1];
+  assert.equal(results.length, 2);
+  assert.deepEqual(results.map((r) => r.id), ["tu_a", "tu_b"]);
+  assert.match(results[1].content, /no skill named/);
 });
 
-test("a tool that throws becomes an is_error result and the loop continues", async () => {
+test("a tool that throws becomes an isError result and the loop continues", async () => {
   const skills = testSkills();
-  const client = fakeClient([
+  const provider = fakeProvider([
     toolUse({ name: "read_file", input: { path: "does-not-exist.txt" } }),
     endTurn(),
   ]);
-  setClient(client);
+  const session = createSession(skills, { provider });
 
-  const messages = await runTurn("read it", [], skills);
-  const [result] = messages.find(
-    (m) => m.role === "user" && Array.isArray(m.content)
-  ).content;
+  await runTurn(session, "read it", skills);
 
-  assert.equal(result.is_error, true);
+  const [record] = provider.sessions;
+  const [result] = record.steps[1];
+  assert.equal(result.isError, true);
   assert.match(result.content, /^Error:/);
-  assert.equal(client.requests.length, 2, "loop must continue after the error");
+  assert.equal(record.steps.length, 2, "loop must continue after the error");
 });
 
 test("the tool loop is capped so a looping model cannot run forever", async () => {
   const skills = testSkills();
-  const client = fakeClient([
+  const provider = fakeProvider([
     toolUse({ name: "use_skill", input: { name: "my-skill" } }), // repeats forever
   ]);
-  setClient(client);
+  const session = createSession(skills, { provider });
 
-  await runTurn("loop", [], skills);
+  await runTurn(session, "loop", skills);
+
+  const [record] = provider.sessions;
   assert.ok(
-    client.requests.length <= 15,
-    `expected the cap to stop the loop, saw ${client.requests.length} requests`
+    record.steps.length <= 15,
+    `expected the cap to stop the loop, saw ${record.steps.length} steps`
   );
 });
 
-test("conversation history is preserved across turns", async () => {
+test("conversation history is preserved across turns by reusing one session", async () => {
   const skills = testSkills();
-  const client = fakeClient([endTurn()]);
-  setClient(client);
+  const provider = fakeProvider([endTurn(), endTurn()]);
+  const session = createSession(skills, { provider });
 
-  const first = await runTurn("first question", [], skills);
-  await runTurn("second question", first, skills);
+  await runTurn(session, "first question", skills);
+  await runTurn(session, "second question", skills);
 
-  const lastRequest = client.requests.at(-1);
-  const texts = JSON.stringify(lastRequest.messages);
-  assert.match(texts, /first question/);
-  assert.match(texts, /second question/);
+  assert.equal(provider.sessions.length, 1, "must reuse one session, not create a new one per turn");
+  const [record] = provider.sessions;
+  assert.deepEqual(record.steps, ["first question", "second question"]);
 });
