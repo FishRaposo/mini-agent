@@ -114,6 +114,46 @@ persistence, no TypeScript migration, no support for the spec's experimental
 output cap. Each of these is where I'd go next in a real product — but in a
 take-home they'd bury the ~300 lines that actually answer the question.
 
+## How I verified this without a paid Anthropic API key
+
+Being upfront about this: I don't hold Anthropic API credits — I use Claude
+day to day through a subscription, not the raw API — and didn't want to buy
+credits solely for a one-off test I'd never use again. So I have **not**
+personally run this code against the real Claude Sonnet API before
+submitting. I verified it two other ways instead, and I want to be precise
+about what each does and doesn't prove:
+
+1. **41 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
+   suite mocks the exact boundary the Anthropic SDK crosses
+   (`messages.stream()` → `.on("text")` / `.finalMessage()`) and scripts
+   Sonnet-shaped responses (tool-use requests, end-turn replies). This
+   proves the surrounding code — prompt construction, the tool loop, context
+   gating, error handling — behaves correctly for any response matching the
+   SDK's shape. It does **not** prove what Sonnet will actually decide to do.
+
+2. **A live smoke test against Google Gemini's free tier** (no card needed,
+   kept as a throwaway script outside this repo — adding a second provider
+   here would contradict the "no multi-provider abstraction" decision
+   above). It swaps only the model backend, via Gemini's OpenAI-compatible
+   endpoint over plain `fetch`, while importing and running the actual
+   production functions from `src/` unmodified — `discoverSkills`,
+   `buildSystemPrompt`, `buildTools`, `executeTool`. I ran all four demo
+   prompts against it with a real external model making its own tool-call
+   decisions: the welcome prompt activated `welcome-me` and produced the
+   required header, the weather prompt activated nothing, and the
+   changelog/file-organizer prompts each activated their matching skill.
+
+Together these show the **harness is sound** — the disclosure gating, the
+tool loop, and the activation logic work correctly with a real tool-calling
+LLM driving them. What they don't show is Sonnet's specific behavior:
+whether it phrases things differently, whether it emits any preamble text
+before a tool call (I hardened the system prompt against this — see below —
+but haven't observed Sonnet directly), or whether it matches the exact
+graded phrasing the same way Gemini did. If you run the demo prompts against
+Sonnet and see different behavior than described here, that's the one part
+of this submission I couldn't confirm firsthand, and I'd rather say so than
+imply I did.
+
 ## Demo instructions
 
 Single command to run (from the project root, Node 20+):

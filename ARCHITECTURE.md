@@ -133,7 +133,7 @@ The loop should degrade, never die, mid-conversation:
 
 ## Testing strategy
 
-`npm test` — 39 tests, all offline, no API key. Node's built-in runner
+`npm test` — 41 tests, all offline, no API key. Node's built-in runner
 (`node:test`), fixtures in per-test temp dirs, nothing global.
 
 | Suite | What it proves | How |
@@ -145,8 +145,16 @@ The loop should degrade, never die, mid-conversation:
 The mock lives at the SDK-client boundary (`messages.stream()` →
 `.on("text")` / `.finalMessage()`): everything on our side of that line —
 prompt construction, the loop, tool dispatch, history — runs for real. What
-mocking cannot prove is the model's judgment (that Sonnet actually picks
-welcome-me for "new to this project…"); that needs the live demo run.
+mocking cannot prove is a specific model's judgment (that Sonnet actually
+picks welcome-me for "new to this project…"). I don't hold Anthropic API
+credits, so I supplemented the mocked suite with a live smoke test against
+Google Gemini's free tier — a throwaway script, not part of this repo, that
+imports the real `discoverSkills` / `buildSystemPrompt` / `buildTools` /
+`executeTool` unmodified and swaps only the HTTP backend. It confirmed the
+harness mechanics work correctly with a real tool-calling model in the loop,
+but Gemini's matching judgment is a stand-in for Sonnet's, not a substitute —
+see SUBMISSION.md for the full, honest account of what was and wasn't
+verified against the real Claude API.
 
 ## Extending
 

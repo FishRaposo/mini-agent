@@ -169,14 +169,16 @@ disclosure levels map onto the code.
 npm test
 ```
 
-39 tests, fully offline — no API key required. The skills layer is tested
+41 tests, fully offline — no API key required. The skills layer is tested
 against real fixture files (spec validation rules, lazy loading, BOM/CRLF
 tolerance); the agent loop runs against a **mocked SDK client** that records
 every request, so the tests assert on what actually entered the model's
 context — including that a skill body appears *only after* a `use_skill`
 call; the tool executors are tested for real, including failure and
-truncation paths. What the mock can't prove — Sonnet's actual matching
-judgment — is what the demo prompts are for.
+truncation paths. What the mock can't prove is a specific model's actual
+matching judgment — see [SUBMISSION.md](SUBMISSION.md#how-i-verified-this-without-a-paid-anthropic-api-key)
+for exactly how that gap was verified, and honestly, without a paid
+Anthropic API key.
 
 ## Configuration
 
