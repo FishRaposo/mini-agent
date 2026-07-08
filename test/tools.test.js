@@ -41,6 +41,11 @@ test("use_skill is omitted when no skills are installed", () => {
   assert.deepEqual(names, ["run_command", "read_file", "fetch_url"]);
 });
 
+test("use_skill is listed first when skills are present", () => {
+  const names = buildTools(testSkills()).map((t) => t.name);
+  assert.deepEqual(names, ["use_skill", "run_command", "read_file", "fetch_url"]);
+});
+
 // --- use_skill executor ---
 
 test("use_skill returns the skill's instruction body", async () => {
@@ -65,6 +70,16 @@ test("run_command returns command output", async () => {
   assert.match(result, /hello from a command/);
 });
 
+test("run_command combines stdout and stderr on success, not just on failure", async () => {
+  const result = await executeTool(
+    "run_command",
+    { command: `node -e "console.error('stderr line'); console.log('stdout line')"` },
+    []
+  );
+  assert.match(result, /stdout line/);
+  assert.match(result, /stderr line/);
+});
+
 test("run_command reports failures with the command's output", async () => {
   const result = await executeTool(
     "run_command",
@@ -72,6 +87,17 @@ test("run_command reports failures with the command's output", async () => {
     []
   );
   assert.match(result, /^Command failed:/);
+  assert.match(result, /boom/);
+});
+
+test("run_command combines partial stdout with stderr on failure", async () => {
+  const result = await executeTool(
+    "run_command",
+    { command: `node -e "console.log('partial out'); console.error('boom'); process.exit(3)"` },
+    []
+  );
+  assert.match(result, /^Command failed:/);
+  assert.match(result, /partial out/);
   assert.match(result, /boom/);
 });
 
@@ -126,6 +152,31 @@ test("fetch_url reports HTTP errors", async (t) => {
 
   const result = await executeTool("fetch_url", { url: "https://example.com/x" }, []);
   assert.equal(result, "Fetch failed: HTTP 404");
+});
+
+test("fetch_url reports a timeout instead of hanging forever", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  globalThis.fetch = async (url, opts) => {
+    assert.ok(opts.signal instanceof AbortSignal, "a timeout AbortSignal must be passed to fetch");
+    const err = new Error("This operation was aborted");
+    err.name = "AbortError";
+    throw err;
+  };
+
+  const result = await executeTool("fetch_url", { url: "https://example.com" }, []);
+  assert.equal(result, "Fetch failed: timed out after 30s");
+});
+
+test("fetch_url truncates oversized responses to protect context", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  const bigText = "x".repeat(30000);
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => bigText });
+
+  const result = await executeTool("fetch_url", { url: "https://example.com" }, []);
+  assert.ok(result.length < 30000, "output must be truncated");
+  assert.match(result, /\(output truncated\)$/);
 });
 
 // --- unknown tool ---
