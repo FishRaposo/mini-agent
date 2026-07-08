@@ -152,6 +152,18 @@ about what each does and doesn't prove:
    the free tier's 5-requests/minute cap — a quota limit, not a logic
    failure).
 
+   A side finding worth being precise about: this is *not* evidence of
+   multi-provider support — I deliberately didn't build that (see above),
+   and `agent.js` still hardcodes the Anthropic SDK with no provider
+   abstraction. What it does show is that the skill/tool layer
+   (`discoverSkills`, `buildSystemPrompt`, `buildTools`, `executeTool`) has
+   no Anthropic-specific code in it — all SDK-specific wiring is isolated to
+   `runTurn()`/`getClient()`. Swapping backends for this test took a ~15-line
+   schema translator (Anthropic's `input_schema` → OpenAI's `parameters`)
+   and a different response-parsing branch, not a rewrite of core logic —
+   a nice side effect of the spec's own separation between what a skill
+   *is* (provider-agnostic data) and how a specific model uses it.
+
 Together these show the **harness is sound** — the disclosure gating, the
 tool loop, and the activation logic work correctly with a real tool-calling
 LLM driving them. What they don't show is Sonnet's specific behavior:
