@@ -2,7 +2,39 @@
 
 ## Time spent
 
-<!-- TODO(Vinicius): fill in honestly before submitting, e.g. "~4 hours across two evenings" -->
+~3 hours. I wanted to be thorough rather than ship a minimal pass — the time
+went into getting the spec's subtleties right (progressive disclosure, the
+header gotcha, the eager-loading experiment), and once the core was solid,
+into verifying it properly instead of assuming it worked (the provider
+abstraction, the adversarial review, the cross-model second opinion below).
+
+## How I used AI
+
+Built with Claude Code throughout, but not with one model the whole way —
+different models for different phases:
+
+- **Claude Fable 5** — initial setup and brainstorming: reading the Agent
+  Skills spec and the assignment closely, scaffolding the CLI, the skill
+  discovery / progressive-disclosure design, and the first pass at all three
+  skills, including working through the header gotcha and the eager-loading
+  design.
+- **Claude Sonnet 5** (switched mid-session) — code review, documentation,
+  and the multi-provider refactor: the Provider/Session abstraction, the
+  Gemini adapter, and the bug fixes from the adversarial review below.
+- **Grok 4.5** (via OpenCode, the day it released) — an independent second
+  opinion on the finished build. Deliberately not another Claude model: a
+  review by the same family that wrote the code risks sharing its blind
+  spots, so I wanted a genuinely different system looking at it.
+
+I also ran a structured adversarial review inside Claude Code itself —
+three independent reviewers (correctness, cross-provider consistency, test
+coverage), each finding re-verified by a separate skeptical pass before I
+trusted it — which is what caught the session-corruption bug and the
+dropped `isError` flag documented further down. Between that and the
+cross-vendor Grok pass, the point was the same one running through this
+whole document: don't trust that AI-generated code works just because it
+looks right or tests are green — verify it, including by asking a system
+with different blind spots than the one that wrote it.
 
 ## Challenges / interesting parts
 
@@ -71,12 +103,12 @@
   prompt size (metadata only) and exactly which skill bodies entered context.
   On unrelated prompts it reads "skill bodies loaded into context: none" — the
   graded behavior is provable, not just asserted. The same claim is also
-  pinned down by tests: the agent loop runs against a fake provider that
-  records every step, so the suite asserts the skill body appears in
-  context only after a `use_skill` call — never before. `npm test`: 59
-  offline tests (spec validation, the loop, every tool executor, both
-  provider adapters), no API key needed; see ARCHITECTURE.md for the
-  testing strategy.
+   pinned down by tests: the agent loop runs against a fake provider that
+   records every step, so the suite asserts the skill body appears in
+   context only after a `use_skill` call — never before. `npm test`: 79
+   offline tests (spec validation, the loop, every tool executor, both
+   provider adapters, CLI flag parsing), no API key needed; see
+   ARCHITECTURE.md for the testing strategy.
 
 - **An experiment beyond the spec: `--eager` activation hints.** Reading the
   spec's progressive disclosure model closely, I noticed a gap between the
@@ -113,7 +145,8 @@ scope tight on purpose: no conversation persistence, no TypeScript migration,
 no support for the spec's experimental `allowed-tools` field, and no
 sandboxing of `run_command` beyond a timeout and output cap. Each of these is
 where I'd go next in a real product — but in a take-home they'd bury the
-~300 lines that actually answer the question.
+core ~700 lines of harness code (`index.js` + `src/`) that actually answer
+the question.
 
 One item that *was* on this list originally — "no multi-provider
 abstraction" — I reversed. Here's why, honestly: it wasn't planned, and I
@@ -180,7 +213,7 @@ claim worth being precise about too:
   coverage gaps the review also surfaced — a chained tool-call round trip,
   the exact `--verbose` output format both README and this doc quote as
   evidence, and the CLI's own flag-parsing logic all had zero tests before
-  this pass. `npm test` is now 77 tests, not 65.
+   this pass. `npm test` is now 79 tests (was 65 mid-refactor).
 
 ## How I verified this without a paid Anthropic API key
 
@@ -194,7 +227,7 @@ architectural point with zero incremental setup. Rather than claim a
 verification I hadn't performed, I validated the harness two other ways
 instead, and I want to be precise about what each does and doesn't prove:
 
-1. **77 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
+1. **79 offline tests** (`npm test`, see ARCHITECTURE.md). The agent-loop
    suite mocks the Provider/Session boundary and scripts Sonnet-shaped
    responses (tool-use requests, end-turn replies); the Anthropic adapter is
    separately tested against a fake SDK client for its specific
@@ -241,13 +274,28 @@ way Gemini did. If you run the demo prompts against Sonnet and see different
 behavior than described here, that's the one part of this submission I
 couldn't confirm firsthand, and I'd rather say so than imply I did.
 
+## Platform note
+
+The three shipped skills are vendored from the registry as-is. Their
+instruction bodies sometimes suggest Unix-oriented shell (`find -printf`,
+`md5`, etc.). The harness itself is cross-platform (Node 20+); on Windows a
+skill may need the model to pick equivalent commands. That is skill content,
+not an agent bug — swap or edit a SKILL.md and behavior follows.
+
+Skills are discovered from the package directory (where `index.js` lives), so
+the CLI still finds `.skills/` if you invoke it via an absolute path. Tools
+(`run_command`, `read_file`) still use your current working directory.
+
 ## Demo instructions
 
-Single command to run (from the project root, Node 20+):
+Single command to run (from this directory — the `mini-agent/` package root,
+Node 20+):
 
 ```bash
 npm install && ANTHROPIC_API_KEY=sk-ant-... node index.js "new to this project what should i do"
 ```
+
+(`node index.js --help` prints usage without an API key.)
 
 Prompts to test:
 
