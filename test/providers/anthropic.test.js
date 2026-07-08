@@ -9,7 +9,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAnthropicProvider } from "../../src/providers/anthropic.js";
 
-/** Mimics the two Anthropic SDK surfaces this adapter touches. */
+/**
+ * Mimics the two Anthropic SDK surfaces this adapter touches. A `responses`
+ * entry that is an Error instance makes that call's finalMessage() reject —
+ * for testing failure/rollback behavior.
+ */
 function fakeSdkClient(responses) {
   const requests = [];
   return {
@@ -20,7 +24,7 @@ function fakeSdkClient(responses) {
         const response = responses[Math.min(requests.length - 1, responses.length - 1)];
         return {
           on(event, callback) {
-            if (event === "text") {
+            if (event === "text" && !(response instanceof Error)) {
               for (const block of response.content) {
                 if (block.type === "text" && block.text) callback(block.text);
               }
@@ -28,6 +32,7 @@ function fakeSdkClient(responses) {
             return this;
           },
           async finalMessage() {
+            if (response instanceof Error) throw response;
             return response;
           },
         };
@@ -96,6 +101,54 @@ test("feeds tool results back as tool_result content blocks", async () => {
   assert.deepEqual(sentMessage.content, [
     { type: "tool_result", tool_use_id: "tu_1", content: "body text", is_error: false },
   ]);
+});
+
+test("chains a tool_use response into a tool_result step, sending correctly ordered messages", async () => {
+  const client = fakeSdkClient([
+    {
+      stop_reason: "tool_use",
+      content: [{ type: "tool_use", id: "tu_1", name: "use_skill", input: { name: "x" } }],
+    },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "done" }] },
+  ]);
+  const provider = createAnthropicProvider({ client });
+  const session = provider.createSession({ system: "sys", tools: [] });
+
+  await session.step("do the thing");
+  await session.step([{ id: "tu_1", name: "use_skill", content: "skill body", isError: false }]);
+
+  const sentOnSecondCall = client.requests[1].messages;
+  assert.deepEqual(
+    sentOnSecondCall.map((m) => m.role),
+    ["user", "assistant", "user"],
+    "history must alternate user/assistant/user, not skip or duplicate a role"
+  );
+  assert.equal(sentOnSecondCall[0].content, "do the thing");
+  assert.deepEqual(sentOnSecondCall[1].content, [
+    { type: "tool_use", id: "tu_1", name: "use_skill", input: { name: "x" } },
+  ]);
+  assert.deepEqual(sentOnSecondCall[2].content, [
+    { type: "tool_result", tool_use_id: "tu_1", content: "skill body", is_error: false },
+  ]);
+});
+
+test("rolls back the pushed user message when a call fails, so the session stays valid", async () => {
+  const client = fakeSdkClient([
+    new Error("simulated network failure"),
+    { stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] },
+  ]);
+  const provider = createAnthropicProvider({ client });
+  const session = provider.createSession({ system: "sys", tools: [] });
+
+  await assert.rejects(session.step("first attempt"), /simulated network failure/);
+  await session.step("second attempt");
+
+  const sentOnSecondCall = client.requests[1].messages;
+  assert.deepEqual(
+    sentOnSecondCall,
+    [{ role: "user", content: "second attempt" }],
+    "the failed first attempt must not leave an orphaned message behind"
+  );
 });
 
 test("throws a clear error when ANTHROPIC_API_KEY is unset and no client was injected", async () => {

@@ -36,6 +36,21 @@ function testSkills() {
   return discoverSkills(makeProject({ "my-skill": TEST_SKILL }));
 }
 
+/** Capture every console.error call made during `fn`, joined by newline —
+ * this is the only way to observe --verbose's context report, which writes
+ * directly to stderr rather than returning anything. */
+async function captureStderr(fn) {
+  const original = console.error;
+  const lines = [];
+  console.error = (...args) => lines.push(args.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.error = original;
+  }
+  return lines.join("\n");
+}
+
 test("system prompt carries metadata for every skill, never the body", () => {
   const skills = testSkills();
   const prompt = buildSystemPrompt(skills);
@@ -152,6 +167,44 @@ test("the tool loop is capped so a looping model cannot run forever", async () =
     record.steps.length <= 15,
     `expected the cap to stop the loop, saw ${record.steps.length} steps`
   );
+});
+
+test("--verbose reports the provider, level 1, and zero loaded bodies on a miss", async () => {
+  const skills = testSkills();
+  const provider = fakeProvider([endTurn()]);
+  const session = createSession(skills, { provider });
+
+  const stderr = await captureStderr(() => runTurn(session, "what's the weather?", skills, { verbose: true }));
+
+  assert.match(stderr, /\[context report\]/);
+  assert.match(stderr, /provider: fake/);
+  assert.match(stderr, /level 1 — system prompt: \d+ chars \(~\d+ tokens\), containing only the name \+ description of 1 skill\(s\)/);
+  assert.match(stderr, /level 2 — skill bodies loaded into context: none/);
+  assert.ok(!stderr.includes("level 1.5"), "must not claim level 1.5 when --eager was not used");
+});
+
+test("--verbose labels level 1.5 when --eager was used", async () => {
+  const skills = testSkills();
+  const provider = fakeProvider([endTurn()]);
+  const session = createSession(skills, { provider, eager: true });
+
+  const stderr = await captureStderr(() => runTurn(session, "what's the weather?", skills, { verbose: true }));
+
+  assert.match(stderr, /level 1\.5 — system prompt: \d+ chars \(~\d+ tokens\), containing name \+ description \+ activation hints \(--eager\) of 1 skill\(s\)/);
+});
+
+test("--verbose reports each activated skill's name and size at level 2", async () => {
+  const skills = testSkills();
+  const provider = fakeProvider([
+    toolUse({ name: "use_skill", input: { name: "my-skill" } }),
+    endTurn(),
+  ]);
+  const session = createSession(skills, { provider });
+
+  const stderr = await captureStderr(() => runTurn(session, "do the thing", skills, { verbose: true }));
+
+  assert.match(stderr, /level 2 — skill body loaded: my-skill \(\d+ chars, ~\d+ tokens\)/);
+  assert.ok(!stderr.includes("loaded into context: none"));
 });
 
 test("conversation history is preserved across turns by reusing one session", async () => {
