@@ -45,9 +45,12 @@
   general standard too — first definition of a name wins, and shadowed
   duplicates are reported on stderr rather than silently ignored. The
   precedence order deliberately mirrors Command Code's own resolution
-  behavior, where the host's own skill folder outranks the shared
-  cross-harness location: the host-specific directory is the source of
-  truth, the standard location is the compatibility layer.
+  behavior — per [its skills docs](https://commandcode.ai/docs/skills),
+  skills in `.agents/skills/` are picked up automatically with no migration,
+  and `.commandcode/skills/` takes priority on name conflicts. This agent
+  behaves identically, with `.skills/` playing the host-folder role: the
+  host-specific directory is the source of truth, the standard location is
+  the compatibility layer.
 
 - **Spec details that are easy to miss.** The `name` field has real
   constraints (lowercase, single hyphens, must match the directory name), so I

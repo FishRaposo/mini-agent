@@ -24,8 +24,8 @@ import yaml from "js-yaml";
 // Searched in order; the first definition of a skill name wins. `.skills/` is
 // the assignment's prescribed layout; `.agents/skills/` is the emerging
 // cross-harness convention. The spec itself leaves skill location to the
-// host, and the host's own folder outranking the shared location is the same
-// precedence pattern Command Code uses.
+// host, and host-folder-beats-shared-folder on name conflicts is the same
+// precedence Command Code uses (https://commandcode.ai/docs/skills).
 const SKILL_DIRS = [".skills", path.join(".agents", "skills")];
 
 // Spec: 1-64 chars, lowercase alphanumerics and hyphens, no leading/trailing
