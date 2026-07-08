@@ -8,12 +8,13 @@
  * run git commands, read project files, fetch referenced URLs.
  */
 
-import { execSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadSkillInstructions } from "./skills.js";
 
 const COMMAND_TIMEOUT_MS = 30_000;
+const FETCH_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_CHARS = 20_000;
 
 export function buildTools(skills) {
@@ -91,17 +92,23 @@ export async function executeTool(name, input, skills) {
 
     case "run_command": {
       console.error(`\n[running: ${input.command}]`);
-      try {
-        const output = execSync(input.command, {
-          encoding: "utf8",
-          timeout: COMMAND_TIMEOUT_MS,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        return truncate(output) || "(command produced no output)";
-      } catch (err) {
-        const output = [err.stdout, err.stderr].filter(Boolean).join("\n");
-        return `Command failed: ${truncate(output) || err.message}`;
+      // spawnSync (unlike execSync) exposes stdout AND stderr on every exit
+      // path, not just on failure — execSync's return value is stdout-only,
+      // silently dropping stderr from a successful command.
+      const result = spawnSync(input.command, {
+        shell: true,
+        encoding: "utf8",
+        timeout: COMMAND_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (result.error) {
+        return `Command failed: ${result.error.message}`;
       }
+      const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
+      if (result.status !== 0) {
+        return `Command failed: ${truncate(output) || `exit code ${result.status}`}`;
+      }
+      return truncate(output) || "(command produced no output)";
     }
 
     case "read_file": {
@@ -112,9 +119,20 @@ export async function executeTool(name, input, skills) {
 
     case "fetch_url": {
       console.error(`\n[fetching: ${input.url}]`);
-      const res = await fetch(input.url);
-      if (!res.ok) return `Fetch failed: HTTP ${res.status}`;
-      return truncate(await res.text());
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch(input.url, { signal: controller.signal });
+        if (!res.ok) return `Fetch failed: HTTP ${res.status}`;
+        return truncate(await res.text());
+      } catch (err) {
+        if (err.name === "AbortError") {
+          return `Fetch failed: timed out after ${FETCH_TIMEOUT_MS / 1000}s`;
+        }
+        return `Fetch failed: ${err.message}`;
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
     default:

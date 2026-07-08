@@ -49,7 +49,17 @@ export function discoverSkills(rootDir = process.cwd()) {
     const skillsRoot = path.join(rootDir, relDir);
     if (!fs.existsSync(skillsRoot)) continue;
 
-    for (const entry of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = fs.readdirSync(skillsRoot, { withFileTypes: true });
+    } catch (err) {
+      // e.g. skillsRoot exists but is a file, not a directory — degrade
+      // gracefully like every other malformed-skill case below, don't crash.
+      console.error(`[skills] Skipping "${relDir}": ${err.message}`);
+      continue;
+    }
+
+    for (const entry of entries) {
       if (!entry.isDirectory()) continue;
 
       const dir = path.join(skillsRoot, entry.name);
@@ -120,6 +130,7 @@ export function extractActivationHints(frontmatter, body, maxChars = 600) {
 function extractSection(body, titlePattern) {
   const lines = body.split(/\r?\n/);
   const heading = /^(#{1,6})\s+(.*)$/;
+  const fence = /^```/;
 
   const start = lines.findIndex((line) => {
     const m = line.match(heading);
@@ -129,9 +140,15 @@ function extractSection(body, titlePattern) {
 
   const depth = lines[start].match(heading)[1].length;
   const section = [];
+  let inFence = false;
   for (const line of lines.slice(start + 1)) {
-    const m = line.match(heading);
-    if (m && m[1].length <= depth) break; // next sibling/parent heading ends it
+    if (fence.test(line)) inFence = !inFence;
+    // A '#'-prefixed line inside a fenced example (e.g. sample output) is
+    // not a real heading — only treat it as a section boundary outside a fence.
+    if (!inFence) {
+      const m = line.match(heading);
+      if (m && m[1].length <= depth) break; // next sibling/parent heading ends it
+    }
     section.push(line);
   }
   return section.join("\n").trim() || null;
