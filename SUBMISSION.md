@@ -1,5 +1,22 @@
 # Submission Notes
 
+**TL;DR** — A Node CLI implementing the Agent Skills spec with genuinely
+model-driven matching: skill metadata in the system prompt, full SKILL.md
+bodies behind a `use_skill` tool, so unrelated prompts provably never load
+them (`--verbose` shows exactly what entered context). The one original
+design idea is an opt-in "level 1.5" (`--eager`): pre-loading each skill's
+"When to Use" triggers to improve activation accuracy without body-sized
+context — targeting the exact gap between the Discovery and Activation
+stages Command Code's own docs describe. Verified by 91 offline tests that
+mock at the provider boundary and assert on actual context contents, plus
+live end-to-end runs of the shipped CLI. The honest caveat: the live runs
+used Gemini (`--provider gemini` — I don't hold Anthropic API credits), not
+Sonnet itself. Sonnet is the untested-by-me default; everything up to the
+model's judgment is tested, and the matching bar was cleared by a
+substantially weaker model, so I'm comfortable with the inference — but it
+is an inference, and this document is precise throughout about what was
+verified versus concluded.
+
 ## Time spent
 
 ~3 hours. I wanted to be thorough rather than ship a minimal pass — the time
