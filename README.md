@@ -50,8 +50,11 @@ The spec's disclosure ladder has a gap between its first two levels: level 1
 (name + description, always loaded) is ~100 tokens per skill, while level 2
 (the full body, loaded on activation) can be thousands. Nothing sits in
 between — yet that's where activation accuracy can be improved *without*
-bloating context with full SKILL.md bodies. `--eager` fills that gap with a
-"level 1.5": each skill's *activation hints* (its "When to Use" / "Triggers"
+bloating context with full SKILL.md bodies. [Command Code's own
+docs](https://commandcode.ai/docs/skills) describe the same two stages
+(Discovery loads "only the name, description, and file path"; Activation
+reads the full SKILL.md) — `--eager` sits precisely between them, filling
+the gap with a "level 1.5": each skill's *activation hints* (its "When to Use" / "Triggers"
 section and `compatibility` field, extracted from the SKILL.md it already
 parses at discovery) are pre-loaded into the system prompt. Instruction
 bodies are still never loaded until activation, and the `--verbose` report

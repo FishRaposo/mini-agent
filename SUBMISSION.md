@@ -83,13 +83,18 @@
   per skill; level 2 (the full SKILL.md body, loaded on activation) can be
   thousands. The disclosure ladder jumps straight from one to the other, and
   there's real headroom in between: you can improve *activation accuracy*
-  without paying body-sized context. Most skills even ship their best
-  matching signal in a "When to Use" section — but it sits at level 2, one
-  tier too deep to influence the activation decision it was written for. So I
-  designed an opt-in "level 1.5" that fills the gap: pre-load each skill's
-  activation-relevant content (its "When to Use" section and `compatibility`
-  field — never license/author/version, which carry no matching signal, and
-  never the instruction body).
+  without paying body-sized context. Command Code's own
+  [skills docs](https://commandcode.ai/docs/skills) describe the identical
+  ladder — Discovery loads "only the name, description, and file path" of
+  each skill; Activation reads the full SKILL.md — so this upgrade targets
+  exactly the seam between the two stages of the pipeline Command Code itself
+  documents. Most skills even ship their best matching signal in a "When to
+  Use" section — but it sits at level 2, one tier too deep to influence the
+  activation decision it was written for. So I designed an opt-in "level 1.5"
+  that fills the gap: pre-load each skill's activation-relevant content (its
+  "When to Use" section and `compatibility` field — never
+  license/author/version, which carry no matching signal, and never the
+  instruction body).
   It's opt-in rather than default for two reasons. Token burn is the boring
   one (linear, ~70 tokens per skill). The real one is context poisoning:
   eager mode promotes third-party skill text from behind the activation gate

@@ -22,7 +22,9 @@ weather?") never brings a skill body into context, because the body sits
 behind a tool call the model has no reason to make.
 
 Level 1.5 exists because the spec's ladder has a gap: level 1 is ~100 tokens
-per skill, level 2 can be thousands, and nothing sits between them. Yet
+per skill, level 2 can be thousands, and nothing sits between them. (Command
+Code's own [Discovery → Activation → Execution pipeline](https://commandcode.ai/docs/skills)
+has the identical gap between its first two stages.) Yet
 activation accuracy — the model deciding *whether* to climb to level 2 — can
 be improved with a fraction of the body: exactly the "When to Use" content
 that skill authors write for that decision but that the spec parks one tier
