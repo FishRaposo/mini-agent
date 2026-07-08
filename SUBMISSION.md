@@ -24,7 +24,12 @@ different models for different phases:
 - **Grok 4.5** (via OpenCode, the day it released) — an independent second
   opinion on the finished build. Deliberately not another Claude model: a
   review by the same family that wrote the code risks sharing its blind
-  spots, so I wanted a genuinely different system looking at it.
+  spots, so I wanted a genuinely different system looking at it. It found
+  two things Claude's own review passes had missed: no `--help` flag, and
+  `discoverSkills()` defaulting to `process.cwd()` instead of the package
+  directory — which wouldn't error, just silently return zero skills (and
+  the CLI would quietly answer every prompt with no skill activated at all)
+  if it were ever invoked from outside `mini-agent/`. Both are fixed now.
 
 I also ran a structured adversarial review inside Claude Code itself —
 three independent reviewers (correctness, cross-provider consistency, test
@@ -34,7 +39,10 @@ dropped `isError` flag documented further down. Between that and the
 cross-vendor Grok pass, the point was the same one running through this
 whole document: don't trust that AI-generated code works just because it
 looks right or tests are green — verify it, including by asking a system
-with different blind spots than the one that wrote it.
+with different blind spots than the one that wrote it. The `--help` /
+`process.cwd()` catch is a good example of what that buys you in
+practice — a same-family review is more likely to share assumptions about
+"how the CLI is normally run" than to question them.
 
 ## Challenges / interesting parts
 
