@@ -39,7 +39,8 @@ trade for a curated skill set, a bad default for arbitrary installed skills.
 node index.js "new to this project what should i do"
       │
       ▼
-index.js          parse flags, discover skills, hand off one turn
+index.js          parse flags (incl. --provider), discover skills, create
+                   one session for the process, hand off each user turn
       │
       ▼
 skills.js         scan .skills/*/SKILL.md, then .agents/skills/*/SKILL.md
@@ -49,16 +50,22 @@ skills.js         scan .skills/*/SKILL.md, then .agents/skills/*/SKILL.md
                     └─ invalid skill → warn to stderr, skip, keep going
       │
       ▼
-agent.js          the loop:
-                    system prompt = agent identity + skill metadata (level 1/1.5)
+agent.js          createSession(): resolve a Provider (default: anthropic),
+                   build system prompt + tools once, bind them into a Session
+                   runTurn(): the provider-agnostic loop:
                     ┌─────────────────────────────────────────────┐
-                    │ stream request to Claude Sonnet             │
-                    │   ├─ text deltas → stdout (streaming UX)    │
-                    │   └─ stop_reason?                           │
-                    │        end_turn  → done, return history     │
-                    │        tool_use  → execute ALL tool calls,  │
-                    │                    send results back, loop  │
+                    │ session.step(input) → {text, toolCalls}      │
+                    │   ├─ text deltas → stdout (via onText)       │
+                    │   └─ toolCalls empty?                        │
+                    │        yes → done, this turn is over         │
+                    │        no  → execute ALL tool calls,         │
+                    │              feed results back as next input │
                     └───────────────── (capped at 15 iterations) ─┘
+      │
+      ▼
+providers/*.js    the ONLY code that knows a specific model's wire format:
+                    anthropic.js → @anthropic-ai/sdk, content blocks, streamed
+                    gemini.js    → OpenAI-compat endpoint over fetch, one shot
       │
       ▼
 tools.js          use_skill    → loadSkillInstructions() (level 2 crossing,
@@ -68,6 +75,11 @@ tools.js          use_skill    → loadSkillInstructions() (level 2 crossing,
                   fetch_url    → global fetch, truncated
 ```
 
+Conversation history lives entirely inside the Session (closed over by each
+provider's `createSession()`), not threaded through `index.js` as an
+external array — the REPL preserves history simply by calling `runTurn()`
+repeatedly against the same session object.
+
 Two output streams, deliberately: **stdout carries only the model's answer**
 (so `node index.js "…" | head -1` can be grepped for the welcome header);
 **stderr carries diagnostics** — skill activations, tool traces, and the
@@ -75,10 +87,14 @@ Two output streams, deliberately: **stdout carries only the model's answer**
 
 ## Modules
 
-### `index.js` — CLI entry (~60 lines)
-Flag parsing (`--verbose`/`-v`, `--eager`), API-key check with a friendly
-error, one-shot vs. interactive REPL (history persists across turns in the
-REPL). No business logic.
+### `index.js` — CLI entry
+Flag parsing (`--verbose`/`-v`, `--eager`, `--provider <name>` /
+`MINI_AGENT_PROVIDER`), a per-provider required-env-var check with a friendly
+error (fails before any skill discovery or session creation, matching the
+original "fail fast" behavior for the required Anthropic case), one-shot vs.
+interactive REPL. No business logic — `createSession()` is called once per
+process; the REPL loop calls `runTurn()` against that same session per
+message.
 
 ### `src/skills.js` — the spec layer
 - `discoverSkills(rootDir)` — level 1. Returns `{ name, description, hints, dir }`
@@ -96,27 +112,59 @@ REPL). No business logic.
 - Robustness details that matter on real files: UTF-8 BOM stripped, CRLF
   tolerated, YAML parsed with js-yaml rather than string hacks.
 
-### `src/agent.js` — the loop
+### `src/agent.js` — the provider-agnostic loop
 - `buildSystemPrompt(skills, { eager })` — renders the skill list and the
   three rules the model follows (match → load → obey exactly; no match → no
-  load; one skill at a time).
-- `runTurn(prompt, history, skills, { verbose, eager })` — streams one turn to
-  completion. All tool calls in a response are executed and returned in a
-  single user message (matching `tool_use_id`s); a throwing tool becomes an
-  `is_error` tool result rather than a crash; a runaway model is stopped by
-  `MAX_ITERATIONS`.
-- `setClient(fake)` — test seam; production code lazily constructs the real
-  SDK client so `index.js` can fail with a friendly message when the key is
-  missing.
-- Model: `claude-sonnet-5` (assignment requires Sonnet), overridable via
-  `ANTHROPIC_MODEL`.
+  load; one skill at a time). Unchanged by the provider split — it just
+  builds a string.
+- `createSession(skills, { eager, providerName, provider })` — resolves a
+  Provider (via the registry by name, or directly via the `provider` option
+  — the seam tests use to inject a fake one), builds the system prompt and
+  tools once, and returns a session handle bundling `step`, `providerName`,
+  `systemPromptChars`, and `eager` (the last three exist purely so
+  `--verbose`'s context report can describe what's actually in context).
+- `runTurn(session, prompt, skills, { verbose })` — drives one user turn to
+  completion by repeatedly calling `session.step()`. Every requested tool
+  call is executed and fed back together as the next `step()` input; a
+  throwing tool becomes an `isError` result rather than a crash; a runaway
+  model is stopped by `MAX_ITERATIONS`. This function never touches a
+  provider's wire format — that's the whole point of the Session contract.
+- Model selection (`claude-sonnet-5` default, `ANTHROPIC_MODEL` override) and
+  the required-key check now live in `src/providers/anthropic.js`, not here.
+
+### `src/providers/` — the only model-specific code
+See the contract documented at the top of `providers/index.js`: a provider
+is `{ name, createSession({system, tools}) }`; a session is one method,
+`step(input) -> {text, toolCalls}`. Two implementations:
+- **`anthropic.js`** (required default) — wraps `@anthropic-ai/sdk`,
+  streams text via `.on("text")`, translates Anthropic's content blocks
+  (`tool_use`/`text`) to the normalized shape. Accepts an injected `client`
+  for tests.
+- **`gemini.js`** (opt-in, `--provider gemini`) — talks to Gemini's
+  OpenAI-compatible endpoint over plain `fetch` (no new dependency),
+  translating tool defs (`input_schema` → `parameters`) and messages
+  (`tool_result` blocks → `role: "tool"` messages) both ways. Not streamed
+  at the HTTP level — `onText` fires once with the full response. Accepts
+  an injected `fetchImpl` for tests. Exists to make the verification story
+  in SUBMISSION.md honest rather than asserted — see there for the full
+  reasoning on why this was built at all.
+- **`index.js`** — a two-entry registry (`createProvider(name)`), defaulting
+  to `anthropic` so zero-flag CLI behavior is unchanged from before this
+  abstraction existed.
+
+`buildTools(skills)` still emits Anthropic-shaped tool defs (`input_schema`)
+regardless of provider — that's the canonical shape since Anthropic remains
+the required default; non-Anthropic providers translate away from it rather
+than the codebase adopting a third, invented-for-no-one neutral schema.
 
 ### `src/tools.js` — definitions + executors
 `buildTools(skills)` gives the model its tool schemas — `use_skill`'s `name`
 parameter is an enum of the discovered skill names, so the model cannot
 hallucinate a skill. `executeTool()` is the single dispatch point; every
 executor returns a string (truncated to 20k chars) and reports failures as
-text so the model can react.
+text so the model can react. Provider-agnostic — this file needed zero
+changes when the provider abstraction was added, which is itself evidence
+the layering was right from the start.
 
 ## Error handling philosophy
 
@@ -129,35 +177,51 @@ The loop should degrade, never die, mid-conversation:
 | Shell command fails / times out | `Command failed: …` + captured output, model decides what next |
 | Tool executor throws | `is_error: true` tool result, loop continues |
 | Model loops on tools | hard cap at 15 iterations |
-| Missing API key | friendly startup error, exit 1 (before any SDK construction) |
+| Missing API key (per selected provider) | friendly startup error naming the exact env var, exit 1 (before skill discovery or any SDK/HTTP construction) |
+| Unknown `--provider` name | friendly startup error listing valid names, exit 1 |
+| Gemini HTTP error (rate limit, auth, etc.) | descriptive error including the HTTP status, surfaced like any other failure |
 
 ## Testing strategy
 
-`npm test` — 41 tests, all offline, no API key. Node's built-in runner
+`npm test` — 59 tests, all offline, no API key. Node's built-in runner
 (`node:test`), fixtures in per-test temp dirs, nothing global.
 
 | Suite | What it proves | How |
 |---|---|---|
 | `test/skills.test.js` | spec conformance: frontmatter validation rules, lazy body loading, BOM/CRLF tolerance, hint extraction boundaries | real files in temp `.skills/` trees |
-| `test/agent.test.js` | the graded behavior: metadata-only system prompt, body enters context only after `use_skill`, multi-tool dispatch, `is_error` flow, iteration cap, history preservation | fake SDK client (`test/helpers.js`) that replays scripted responses and records every request, so tests assert on *what actually entered context* |
+| `test/agent.test.js` | the graded behavior: metadata-only system prompt, body enters context only after `use_skill`, multi-tool dispatch, `isError` flow, iteration cap, history preserved by session reuse | fake provider (`test/helpers.js`) that replays scripted `{text, toolCalls}` responses and records every `createSession`/`step` call, so tests assert on *what actually entered context* |
 | `test/tools.test.js` | tool schemas (enum of skill names, `use_skill` omitted with zero skills) and every executor including failure, empty-output, and truncation paths | real `node -e` subprocesses; `fetch` stubbed |
+| `test/providers/anthropic.test.js` | the Anthropic adapter's translation logic: content blocks → normalized `{text, toolCalls}`, system/tools sent on every request, tool results → `tool_result` blocks, missing-key error | injected fake SDK client mimicking `messages.stream()` |
+| `test/providers/gemini.test.js` | the Gemini adapter's translation logic: OpenAI-shaped response → normalized shape, tool defs `input_schema` → `parameters`, system-prompt-once-per-conversation, missing-key and HTTP-error handling | injected fake `fetch` |
+| `test/providers/index.test.js` | the registry: known names resolve, anthropic is the default, unknown names throw with a helpful message, resolution doesn't require a key (lazy) | direct calls |
 
-The mock lives at the SDK-client boundary (`messages.stream()` →
-`.on("text")` / `.finalMessage()`): everything on our side of that line —
-prompt construction, the loop, tool dispatch, history — runs for real. What
-mocking cannot prove is a specific model's judgment (that Sonnet actually
-picks welcome-me for "new to this project…"). I don't hold Anthropic API
-credits, so I supplemented the mocked suite with a live smoke test against
-Google Gemini's free tier — a throwaway script, not part of this repo, that
-imports the real `discoverSkills` / `buildSystemPrompt` / `buildTools` /
-`executeTool` unmodified and swaps only the HTTP backend. It confirmed the
-harness mechanics work correctly with a real tool-calling model in the loop,
-but Gemini's matching judgment is a stand-in for Sonnet's, not a substitute —
-see SUBMISSION.md for the full, honest account of what was and wasn't
-verified against the real Claude API.
+The mock lives at the **Session boundary** (`step(input) -> {text,
+toolCalls}`) rather than any one SDK's shape — `fakeProvider()` is a single
+generic test double that stands in for *any* provider, which is simpler
+than the raw-SDK-shaped fixtures this replaced and is itself a byproduct of
+building the provider abstraction (see SUBMISSION.md for why that happened).
+Provider-specific wire-format correctness is tested separately and directly
+against each adapter. Everything on our side of the Session boundary —
+prompt construction, the loop, tool dispatch, context gating — runs for
+real in every test.
+
+What no offline test can prove is a specific model's judgment (that Sonnet
+actually picks welcome-me for "new to this project…"). I don't hold
+Anthropic API credits, so I supplemented the offline suite with a live run
+of the actual shipped CLI — `node index.js --provider gemini "<prompt>"`,
+not a side script — against all four demo prompts. It confirmed the harness
+mechanics work correctly with a real tool-calling model driving them,
+including one honest rough edge (an intermittent reasoning-leak in Gemini's
+raw output, unrelated to activation correctness). Gemini's matching
+judgment is a stand-in for Sonnet's, not a substitute — see SUBMISSION.md
+for the full, honest account of what was and wasn't verified against the
+real Claude API.
 
 ## Extending
 
 **Add a skill:** drop a spec-valid folder in `.skills/` — no code changes.
 **Add a tool:** one schema entry in `buildTools()`, one case in `executeTool()`.
+**Add a provider:** implement `{ name, createSession({system, tools}) }` in a
+new `src/providers/*.js` (see `anthropic.js`/`gemini.js` for the shape),
+register it in `providers/index.js`'s `REGISTRY`. Nothing else changes.
 **Swap the welcome-me variant:** see [variants/README.md](variants/README.md).

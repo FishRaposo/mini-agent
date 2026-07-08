@@ -1,7 +1,9 @@
 # mini-agent
 
-A mini coding agent as a Node.js CLI, powered by Claude Sonnet, implementing the
-open [Agent Skills specification](https://agentskills.io/specification).
+A mini coding agent as a Node.js CLI, powered by Claude Sonnet by default,
+implementing the open [Agent Skills specification](https://agentskills.io/specification).
+A second provider (Google Gemini) is also supported — see
+[Providers](#providers) below and SUBMISSION.md for why.
 
 ## Quick start
 
@@ -40,7 +42,8 @@ exactly what skill content entered the model's context:
 $ node index.js --verbose "what's the weather?"
 ...
 [context report]
-  level 1 — system prompt: 1331 chars (~333 tokens), containing only the name + description of 3 skill(s)
+  provider: anthropic
+  level 1 — system prompt: 1588 chars (~397 tokens), containing only the name + description of 3 skill(s)
   level 2 — skill bodies loaded into context: none
 ```
 
@@ -64,7 +67,8 @@ labels the mode honestly:
 $ node index.js --eager --verbose "what's the weather?"
 ...
 [context report]
-  level 1.5 — system prompt: 2175 chars (~544 tokens), containing name + description + activation hints (--eager) of 3 skill(s)
+  provider: anthropic
+  level 1.5 — system prompt: 2432 chars (~608 tokens), containing name + description + activation hints (--eager) of 3 skill(s)
   level 2 — skill bodies loaded into context: none
 ```
 
@@ -142,21 +146,48 @@ flexible onboarding variant matching the example flow ships in
 [`variants/`](variants/README.md), swappable with one `cp`. See that README
 for the reasoning.
 
+## Providers
+
+The assignment requires a Sonnet-powered CLI, so **Anthropic is the default
+and needs zero flags** — `ANTHROPIC_API_KEY` set, `node index.js "prompt"`,
+done, identical to a single-provider build. A second provider, Google
+Gemini, is also implemented — opt-in via a flag or env var:
+
+```bash
+node index.js --provider gemini "new to this project what should i do"
+# or: MINI_AGENT_PROVIDER=gemini node index.js "..."
+```
+
+This exists because I don't hold Anthropic API credits and wanted to verify
+the harness against a *real* tool-calling model rather than only a mocked
+one — see [SUBMISSION.md](SUBMISSION.md) for the full reasoning, including
+why the original "no multi-provider abstraction" scope decision changed and
+what that cost/bought in testability. The abstraction is intentionally
+thin: `src/providers/index.js` documents the two-method Provider/Session
+contract both adapters implement; adding a third provider means writing one
+new file and a one-line registry entry, nothing else in the codebase
+changes.
+
 ## Project structure
 
 ```
 mini-agent/
-├── index.js            # CLI entry: one-shot or interactive REPL
+├── index.js              # CLI entry: one-shot or interactive REPL
 ├── src/
-│   ├── skills.js       # discovery, frontmatter parsing, spec validation, lazy loading
-│   ├── agent.js        # the agent loop (Claude Sonnet, streaming, tool use)
-│   └── tools.js        # use_skill, run_command, read_file, fetch_url
-├── test/               # offline test suite (npm test — no API key needed)
+│   ├── skills.js         # discovery, frontmatter parsing, spec validation, lazy loading
+│   ├── agent.js           # the provider-agnostic agent loop (session-driven tool loop)
+│   ├── tools.js           # use_skill, run_command, read_file, fetch_url
+│   └── providers/
+│       ├── index.js       # Provider/Session contract + registry (default: anthropic)
+│       ├── anthropic.js   # required default — wraps @anthropic-ai/sdk
+│       └── gemini.js      # opt-in second provider — OpenAI-compat endpoint over fetch
+├── test/                  # offline test suite (npm test — no API key needed)
+│   └── providers/         # per-adapter translation tests (fake SDK client / fetch)
 ├── .skills/
 │   ├── welcome-me/SKILL.md
 │   ├── changelog-generator/SKILL.md
 │   └── file-organizer/SKILL.md
-└── variants/           # alternate welcome-me interpretation (see its README)
+└── variants/              # alternate welcome-me interpretation (see its README)
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design walkthrough:
@@ -169,13 +200,15 @@ disclosure levels map onto the code.
 npm test
 ```
 
-41 tests, fully offline — no API key required. The skills layer is tested
+59 tests, fully offline — no API key required. The skills layer is tested
 against real fixture files (spec validation rules, lazy loading, BOM/CRLF
-tolerance); the agent loop runs against a **mocked SDK client** that records
-every request, so the tests assert on what actually entered the model's
+tolerance); the agent loop runs against a **fake provider** that records
+every step, so the tests assert on what actually entered the model's
 context — including that a skill body appears *only after* a `use_skill`
 call; the tool executors are tested for real, including failure and
-truncation paths. What the mock can't prove is a specific model's actual
+truncation paths; both provider adapters (`test/providers/`) are tested
+against injected fake SDK clients / fetch, verifying their wire-format
+translation. What no offline test can prove is a specific model's actual
 matching judgment — see [SUBMISSION.md](SUBMISSION.md#how-i-verified-this-without-a-paid-anthropic-api-key)
 for exactly how that gap was verified, and honestly, without a paid
 Anthropic API key.
@@ -184,10 +217,14 @@ Anthropic API key.
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | — (required) | Anthropic API key |
-| `ANTHROPIC_MODEL` | `claude-sonnet-5` | Override the model |
+| `ANTHROPIC_API_KEY` | — (required for the `anthropic` provider) | Anthropic API key |
+| `ANTHROPIC_MODEL` | `claude-sonnet-5` | Override the Anthropic model |
+| `GEMINI_API_KEY` | — (required for the `gemini` provider) | Google AI Studio API key |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Override the Gemini model |
+| `MINI_AGENT_PROVIDER` | `anthropic` | Which provider to use — same as `--provider` |
 
 | Flag | Purpose |
 |---|---|
-| `--verbose`, `-v` | per-turn context report: what skill content entered context |
+| `--verbose`, `-v` | per-turn context report: what skill content entered context, and which provider |
 | `--eager` | pre-load activation hints (level 1.5) into the system prompt |
+| `--provider <name>` | `anthropic` (default) or `gemini` — overrides `MINI_AGENT_PROVIDER` |
