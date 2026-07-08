@@ -1,30 +1,20 @@
 /**
- * The agent loop: Claude (Sonnet) + tools, run until the model finishes.
+ * The agent loop: any Provider (see providers/index.js) + tools, run until
+ * the model finishes.
  *
  * Skill matching is model-driven, as the Agent Skills spec intends: the system
  * prompt carries only each skill's name + description (~100 tokens per skill),
- * and Claude decides — from the description alone — whether a request matches
- * a skill. Only then does the `use_skill` tool bring the full SKILL.md body
- * into context. Unrelated prompts never load skill instructions at all.
+ * and the model decides — from the description alone — whether a request
+ * matches a skill. Only then does the `use_skill` tool bring the full
+ * SKILL.md body into context. Unrelated prompts never load skill
+ * instructions at all. This loop is provider-agnostic by construction: it
+ * only ever calls session.step() and never touches a provider's wire format.
  */
 
-import Anthropic from "@anthropic-ai/sdk";
+import { createProvider } from "./providers/index.js";
 import { buildTools, executeTool } from "./tools.js";
 
-const MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-5";
-const MAX_TOKENS = 8192;
 const MAX_ITERATIONS = 15; // safety cap on the tool loop
-
-let client;
-function getClient() {
-  client ??= new Anthropic(); // reads ANTHROPIC_API_KEY from the environment
-  return client;
-}
-
-/** Test seam: inject a fake SDK client so the loop can run without an API key. */
-export function setClient(fake) {
-  client = fake;
-}
 
 export function buildSystemPrompt(skills, { eager = false } = {}) {
   // Level 1 per spec: name + description only. With --eager (level 1.5), each
@@ -63,68 +53,68 @@ with it, exactly as specified.`;
 }
 
 /**
- * Run one user turn through the agent loop. Streams assistant text to stdout
- * and returns the updated conversation history.
+ * Start a conversation against one provider. The returned session is a
+ * long-lived handle: call runTurn() with it repeatedly (one-shot mode calls
+ * it once; the REPL calls it per user message) and conversation history is
+ * preserved automatically, since the provider's Session owns it internally —
+ * callers never thread a message array themselves.
+ *
+ * `provider`, if given, is used directly instead of resolving `providerName`
+ * through the registry — this is how tests inject a fake provider without
+ * duplicating this function's setup logic.
  */
-export async function runTurn(
-  userPrompt,
-  history,
-  skills,
-  { verbose = false, eager = false } = {}
-) {
+export function createSession(skills, { eager = false, providerName, provider } = {}) {
+  provider ??= createProvider(providerName);
+  const system = buildSystemPrompt(skills, { eager });
   const tools = buildTools(skills);
-  const systemPrompt = buildSystemPrompt(skills, { eager });
-  const messages = [...history, { role: "user", content: userPrompt }];
+  const inner = provider.createSession({ system, tools });
+
+  return {
+    step: inner.step,
+    providerName: provider.name,
+    systemPromptChars: system.length,
+    eager,
+  };
+}
+
+/** Run one user turn to completion: repeatedly step the session, executing
+ * any requested tool calls, until the model returns a final answer. */
+export async function runTurn(session, userPrompt, skills, { verbose = false } = {}) {
   const activatedSkills = []; // skill bodies pulled into context this turn
+  let input = userPrompt;
 
   for (let i = 0; i < MAX_ITERATIONS; i++) {
-    const stream = getClient().messages.stream({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      system: systemPrompt,
-      tools,
-      messages,
+    const { toolCalls } = await session.step(input, {
+      onText: (delta) => process.stdout.write(delta),
     });
 
-    stream.on("text", (delta) => process.stdout.write(delta));
-    const response = await stream.finalMessage();
-    messages.push({ role: "assistant", content: response.content });
-
-    if (response.stop_reason !== "tool_use") {
+    if (!toolCalls || toolCalls.length === 0) {
       process.stdout.write("\n");
-      if (verbose) printContextReport(systemPrompt, skills, activatedSkills, eager);
-      return messages;
+      if (verbose) printContextReport(session, skills, activatedSkills);
+      return;
     }
 
-    // Execute every tool call in this response and send all results back
-    // together in a single user message.
-    const toolResults = [];
-    for (const block of response.content) {
-      if (block.type !== "tool_use") continue;
-      let result;
+    // Execute every requested tool call and feed all results back together.
+    const results = [];
+    for (const call of toolCalls) {
+      let content;
       let isError = false;
       try {
-        result = await executeTool(block.name, block.input, skills);
+        content = await executeTool(call.name, call.input, skills);
       } catch (err) {
-        result = `Error: ${err.message}`;
+        content = `Error: ${err.message}`;
         isError = true;
       }
-      if (block.name === "use_skill" && !isError) {
-        activatedSkills.push({ name: block.input.name, chars: result.length });
+      if (call.name === "use_skill" && !isError) {
+        activatedSkills.push({ name: call.input.name, chars: content.length });
       }
-      toolResults.push({
-        type: "tool_result",
-        tool_use_id: block.id,
-        content: result,
-        is_error: isError,
-      });
+      results.push({ id: call.id, name: call.name, content, isError });
     }
-    messages.push({ role: "user", content: toolResults });
+    input = results;
   }
 
   console.error("\n[agent stopped: too many tool iterations]");
-  if (verbose) printContextReport(systemPrompt, skills, activatedSkills, eager);
-  return messages;
+  if (verbose) printContextReport(session, skills, activatedSkills);
 }
 
 /**
@@ -132,16 +122,17 @@ export async function runTurn(
  * entered the model's context this turn. On unrelated prompts this proves the
  * negative case — descriptions in, zero skill bodies loaded.
  */
-function printContextReport(systemPrompt, skills, activatedSkills, eager) {
+function printContextReport(session, skills, activatedSkills) {
   const approxTokens = (chars) => Math.round(chars / 4); // rough heuristic
-  const level1 = eager
+  const level1 = session.eager
     ? "name + description + activation hints (--eager) of"
     : "only the name + description of";
 
   console.error("\n[context report]");
+  console.error(`  provider: ${session.providerName}`);
   console.error(
-    `  level 1${eager ? ".5" : ""} — system prompt: ${systemPrompt.length} chars ` +
-      `(~${approxTokens(systemPrompt.length)} tokens), containing ${level1} ` +
+    `  level 1${session.eager ? ".5" : ""} — system prompt: ${session.systemPromptChars} chars ` +
+      `(~${approxTokens(session.systemPromptChars)} tokens), containing ${level1} ` +
       `${skills.length} skill(s)`
   );
   if (activatedSkills.length === 0) {
