@@ -185,7 +185,12 @@ claim worth being precise about too:
 ## How I verified this without a paid Anthropic API key
 
 I use Claude daily through a subscription rather than the Anthropic API, so
-I don't have Anthropic API credits available. Rather than claim a
+I don't have an Anthropic API key. I could have gotten one — this was never
+about the cost of a few cents of usage. It was that opening a new API
+relationship (a new key, a new dashboard, a thing I'd never touch again
+after this) is pure setup friction for a test I'd run once. I already held
+a Gemini key from unrelated prior use, so that's what could prove the same
+architectural point with zero incremental setup. Rather than claim a
 verification I hadn't performed, I validated the harness two other ways
 instead, and I want to be precise about what each does and doesn't prove:
 
