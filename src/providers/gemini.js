@@ -24,6 +24,7 @@ export function createGeminiProvider({ fetchImpl = fetch } = {}) {
 
   return {
     name: "gemini",
+    requiredEnvVar: "GEMINI_API_KEY",
 
     createSession({ system, tools }) {
       const openaiTools = toOpenAITools(tools);
@@ -31,26 +32,37 @@ export function createGeminiProvider({ fetchImpl = fetch } = {}) {
 
       return {
         async step(input, { onText } = {}) {
-          messages.push(...toUserMessages(input));
+          const newMessages = toUserMessages(input);
+          messages.push(...newMessages);
 
-          const res = await fetchImpl(ENDPOINT, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${apiKey()}`,
-            },
-            body: JSON.stringify({
-              model: MODEL,
-              messages,
-              tools: openaiTools,
-              tool_choice: "auto",
-            }),
-          });
-          if (!res.ok) {
-            throw new Error(`Gemini API error ${res.status}: ${await res.text()}`);
+          // On failure, undo the push above — see the identical comment in
+          // anthropic.js. Unlike Anthropic, Gemini's endpoint won't reject a
+          // corrupted history outright, so without this the corruption would
+          // be silent: stale content fed into every later turn.
+          let message;
+          try {
+            const res = await fetchImpl(ENDPOINT, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${apiKey()}`,
+              },
+              body: JSON.stringify({
+                model: MODEL,
+                messages,
+                tools: openaiTools,
+                tool_choice: "auto",
+              }),
+            });
+            if (!res.ok) {
+              throw new Error(`Gemini API error ${res.status}: ${await res.text()}`);
+            }
+            const data = await res.json();
+            message = data.choices[0].message;
+          } catch (err) {
+            messages.splice(-newMessages.length, newMessages.length);
+            throw err;
           }
-          const data = await res.json();
-          const message = data.choices[0].message;
           messages.push(message);
 
           const text = message.content ?? "";
@@ -80,5 +92,14 @@ function toOpenAITools(tools) {
 
 function toUserMessages(input) {
   if (typeof input === "string") return [{ role: "user", content: input }];
-  return input.map((r) => ({ role: "tool", tool_call_id: r.id, content: r.content }));
+  // OpenAI's "tool" message has no dedicated error field (unlike Anthropic's
+  // tool_result, which carries is_error structurally) — make the signal
+  // explicit in content instead of silently dropping it, so a failed tool
+  // call is unambiguous to the model regardless of the error string's exact
+  // wording.
+  return input.map((r) => ({
+    role: "tool",
+    tool_call_id: r.id,
+    content: r.isError ? `[ERROR] ${r.content}` : r.content,
+  }));
 }

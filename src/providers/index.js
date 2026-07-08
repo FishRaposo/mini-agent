@@ -4,6 +4,8 @@
  * A provider is a factory function returning:
  *   {
  *     name: string,
+ *     requiredEnvVar?: string,       // checked by index.js before use; omit
+ *                                    // if a provider needs no credentials
  *     createSession({ system, tools }) -> Session
  *   }
  *

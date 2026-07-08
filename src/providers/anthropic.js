@@ -21,6 +21,7 @@ export function createAnthropicProvider({ client } = {}) {
 
   return {
     name: "anthropic",
+    requiredEnvVar: "ANTHROPIC_API_KEY",
 
     createSession({ system, tools }) {
       const messages = [];
@@ -29,15 +30,26 @@ export function createAnthropicProvider({ client } = {}) {
         async step(input, { onText } = {}) {
           messages.push(toUserMessage(input));
 
-          const stream = getClient().messages.stream({
-            model: MODEL,
-            max_tokens: MAX_TOKENS,
-            system,
-            tools,
-            messages,
-          });
-          if (onText) stream.on("text", onText);
-          const response = await stream.finalMessage();
+          // On failure, undo the push above — a session must stay valid for
+          // the next step() call even if this one fails, since callers
+          // (the REPL, retry logic) reuse the same session across attempts.
+          // Without this, a transient failure leaves two consecutive
+          // user-role messages, which the real API rejects outright.
+          let response;
+          try {
+            const stream = getClient().messages.stream({
+              model: MODEL,
+              max_tokens: MAX_TOKENS,
+              system,
+              tools,
+              messages,
+            });
+            if (onText) stream.on("text", onText);
+            response = await stream.finalMessage();
+          } catch (err) {
+            messages.pop();
+            throw err;
+          }
           messages.push({ role: "assistant", content: response.content });
 
           return {
