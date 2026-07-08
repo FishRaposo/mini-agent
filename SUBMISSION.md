@@ -29,7 +29,15 @@ different models for different phases:
   `discoverSkills()` defaulting to `process.cwd()` instead of the package
   directory — which wouldn't error, just silently return zero skills (and
   the CLI would quietly answer every prompt with no skill activated at all)
-  if it were ever invoked from outside `mini-agent/`. Both are fixed now.
+  if it were ever invoked from outside `mini-agent/`. Both are fixed now. I
+  also asked it directly for [`AGENTS.md`](AGENTS.md) — not something it
+  produced unprompted as part of the review, but a deliverable I requested
+  once the review was done: a compressed onboarding doc for coding agents
+  working in this repo, OpenCode's equivalent of a `CLAUDE.md`. I read it
+  end to end and verified every claim in it against the actual code before
+  committing it — it's accurate, and its existence is itself a small
+  second data point that the codebase holds up to a tool other than the
+  one that built it.
 
 I also ran a structured adversarial review inside Claude Code itself —
 three independent reviewers (correctness, cross-provider consistency, test
