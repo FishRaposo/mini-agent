@@ -7,9 +7,15 @@ A second provider (Google Gemini) is also supported — see
 
 ## Quick start
 
+Run commands from this directory (`mini-agent/`). Skills load from the package
+itself; shell/file tools still use your current working directory.
+
 ```bash
 npm install
 export ANTHROPIC_API_KEY=sk-ant-...   # Windows PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
+
+# Usage (no API key required)
+node index.js --help
 
 # One-shot mode
 node index.js "I'm new to this project, what should I do?"
@@ -200,7 +206,7 @@ disclosure levels map onto the code.
 npm test
 ```
 
-77 tests, fully offline — no API key required. The skills layer is tested
+79 tests, fully offline — no API key required. The skills layer is tested
 against real fixture files (spec validation rules, lazy loading, BOM/CRLF
 tolerance); the agent loop runs against a **fake provider** that records
 every step, so the tests assert on what actually entered the model's
@@ -225,6 +231,7 @@ Anthropic API key.
 
 | Flag | Purpose |
 |---|---|
+| `--help`, `-h` | print usage and exit (no API key required) |
 | `--verbose`, `-v` | per-turn context report: what skill content entered context, and which provider |
 | `--eager` | pre-load activation hints (level 1.5) into the system prompt |
 | `--provider <name>` | `anthropic` (default) or `gemini` — overrides `MINI_AGENT_PROVIDER` |

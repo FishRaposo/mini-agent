@@ -36,6 +36,10 @@ const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  * Scan the skill directories and return skill metadata (level 1 only).
  * Each entry is { name, description, hints, dir } — the SKILL.md body is
  * deliberately NOT kept here; it is loaded lazily by loadSkillInstructions().
+ *
+ * `rootDir` defaults to cwd for tests/fixtures. The CLI passes the package
+ * directory so installed skills are found even when the process was started
+ * from elsewhere; tools still operate on the user's cwd.
  */
 export function discoverSkills(rootDir = process.cwd()) {
   const skills = [];

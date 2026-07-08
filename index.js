@@ -7,6 +7,7 @@
  *   node index.js                   interactive mode (REPL)
  *
  * Flags:
+ *   --help, -h         print usage and exit (no API key required)
  *   --verbose, -v      print a context report per turn, showing exactly which
  *                      skill content entered the model's context (proves the
  *                      progressive disclosure behavior)
@@ -20,38 +21,96 @@
  *                      both are given. See SUBMISSION.md for why this exists.
  */
 
+import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { discoverSkills } from "./src/skills.js";
 import { createSession, runTurn } from "./src/agent.js";
 import { createProvider, PROVIDER_NAMES } from "./src/providers/index.js";
 
+// Skills ship with the package — discover relative to this file, not cwd, so
+// `node /path/to/mini-agent/index.js "..."` still finds .skills/. Tools
+// (run_command, read_file) continue to use the user's cwd.
+const PACKAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+const USAGE = `Usage:
+  node index.js [flags] "your prompt"   one-shot mode
+  node index.js [flags]                 interactive mode (REPL)
+
+Flags:
+  --help, -h              show this help and exit
+  --verbose, -v           per-turn context report (progressive disclosure)
+  --eager                 pre-load activation hints (level 1.5) into the system prompt
+  --provider <name>       anthropic (default) or gemini
+
+Env:
+  ANTHROPIC_API_KEY       required for --provider anthropic
+  GEMINI_API_KEY          required for --provider gemini
+  MINI_AGENT_PROVIDER     default provider when --provider is omitted
+  ANTHROPIC_MODEL         override Anthropic model (default: claude-sonnet-5)
+  GEMINI_MODEL            override Gemini model (default: gemini-2.5-flash)
+`;
+
 /** Pure so it's directly testable — see test/index.test.js. */
 export function parseArgs(argv, env = process.env) {
-  const BOOLEAN_FLAGS = new Set(["--verbose", "-v", "--eager"]);
+  const BOOLEAN_FLAGS = new Set(["--verbose", "-v", "--eager", "--help", "-h"]);
   const verbose = argv.includes("--verbose") || argv.includes("-v");
   const eager = argv.includes("--eager");
+  const help = argv.includes("--help") || argv.includes("-h");
 
   let providerName = env.MINI_AGENT_PROVIDER || "anthropic";
+  let providerMissingValue = false;
   const consumedIndices = new Set();
   const providerFlagIndex = argv.indexOf("--provider");
   if (providerFlagIndex !== -1) {
-    providerName = argv[providerFlagIndex + 1]; // may be undefined if flag is last
+    const value = argv[providerFlagIndex + 1];
     consumedIndices.add(providerFlagIndex);
-    consumedIndices.add(providerFlagIndex + 1);
+    // A following flag (starts with -) is not a provider name.
+    if (value === undefined || value.startsWith("-")) {
+      providerMissingValue = true;
+      providerName = null;
+    } else {
+      providerName = value;
+      consumedIndices.add(providerFlagIndex + 1);
+    }
   }
 
   const promptArgs = argv.filter(
     (arg, i) => !consumedIndices.has(i) && !BOOLEAN_FLAGS.has(arg)
   );
 
-  return { verbose, eager, providerName, prompt: promptArgs.join(" ").trim() };
+  return {
+    verbose,
+    eager,
+    help,
+    providerName,
+    providerMissingValue,
+    prompt: promptArgs.join(" ").trim(),
+  };
 }
 
 async function main() {
-  const { verbose, eager, providerName, prompt: oneShotPrompt } = parseArgs(
-    process.argv.slice(2)
-  );
+  const {
+    verbose,
+    eager,
+    help,
+    providerName,
+    providerMissingValue,
+    prompt: oneShotPrompt,
+  } = parseArgs(process.argv.slice(2));
+
+  if (help) {
+    process.stdout.write(USAGE);
+    return;
+  }
+
+  if (providerMissingValue) {
+    console.error(
+      `Error: --provider requires a name. Available: ${PROVIDER_NAMES.join(", ")}`
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   if (!PROVIDER_NAMES.includes(providerName)) {
     console.error(
@@ -75,7 +134,7 @@ async function main() {
     return;
   }
 
-  const skills = discoverSkills();
+  const skills = discoverSkills(PACKAGE_ROOT);
   console.error(
     `[mini-agent] provider: ${providerName} | ${skills.length} skill(s) available: ` +
       (skills.map((s) => s.name).join(", ") || "none")
@@ -104,7 +163,11 @@ async function main() {
 
 // Only run the CLI when this file is executed directly — importing it (as
 // test/index.test.js does, for parseArgs) must not trigger main().
-const isMainModule = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+// Resolve + normalize so Windows path casing / relative argv[1] still match.
+const isMainModule =
+  process.argv[1] &&
+  path.resolve(process.argv[1]).toLowerCase() ===
+    path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
 if (isMainModule) {
   main().catch((err) => {
     console.error(`\nError: ${err.message}`);

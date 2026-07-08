@@ -14,6 +14,8 @@ test("defaults to the anthropic provider with no flags or env var", () => {
   assert.equal(result.prompt, "hello there");
   assert.equal(result.verbose, false);
   assert.equal(result.eager, false);
+  assert.equal(result.help, false);
+  assert.equal(result.providerMissingValue, false);
 });
 
 test("MINI_AGENT_PROVIDER env var sets the provider", () => {
@@ -34,15 +36,20 @@ test("--provider's value is removed from the prompt regardless of position", () 
   assert.equal(after.prompt, "hello there");
 });
 
-test("boolean flags (--verbose, -v, --eager) are consumed and never leak into the prompt", () => {
-  const result = parseArgs(["--verbose", "--eager", "hello", "there"], {});
+test("boolean flags (--verbose, -v, --eager, --help) are consumed and never leak into the prompt", () => {
+  const result = parseArgs(["--verbose", "--eager", "--help", "hello", "there"], {});
   assert.equal(result.verbose, true);
   assert.equal(result.eager, true);
+  assert.equal(result.help, true);
   assert.equal(result.prompt, "hello there");
 });
 
 test("-v is equivalent to --verbose", () => {
   assert.equal(parseArgs(["-v"], {}).verbose, true);
+});
+
+test("-h is equivalent to --help", () => {
+  assert.equal(parseArgs(["-h"], {}).help, true);
 });
 
 test("flags and --provider can be interleaved with the prompt in any order", () => {
@@ -58,9 +65,17 @@ test("no prompt args yields an empty prompt string (signals interactive mode)", 
   assert.equal(parseArgs(["--verbose"], {}).prompt, "");
 });
 
-test("--provider as the last arg with no value yields an invalid provider name, not a crash", () => {
-  // index.js's own PROVIDER_NAMES.includes() check catches this and errors
-  // cleanly — parseArgs itself must not throw.
+test("--provider as the last arg with no value is flagged, not a crash", () => {
+  // main() prints a clear "requires a name" error — parseArgs must not throw.
   const result = parseArgs(["--provider"], {});
-  assert.equal(result.providerName, undefined);
+  assert.equal(result.providerName, null);
+  assert.equal(result.providerMissingValue, true);
+});
+
+test("--provider followed by another flag is treated as a missing value", () => {
+  const result = parseArgs(["--provider", "--verbose", "hi"], {});
+  assert.equal(result.providerMissingValue, true);
+  assert.equal(result.providerName, null);
+  assert.equal(result.verbose, true);
+  assert.equal(result.prompt, "hi");
 });

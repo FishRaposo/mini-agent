@@ -88,13 +88,15 @@ Two output streams, deliberately: **stdout carries only the model's answer**
 ## Modules
 
 ### `index.js` — CLI entry
-Flag parsing (`--verbose`/`-v`, `--eager`, `--provider <name>` /
+Flag parsing (`--help`/`-h`, `--verbose`/`-v`, `--eager`, `--provider <name>` /
 `MINI_AGENT_PROVIDER`), a per-provider required-env-var check with a friendly
 error (fails before any skill discovery or session creation, matching the
-original "fail fast" behavior for the required Anthropic case), one-shot vs.
-interactive REPL. No business logic — `createSession()` is called once per
-process; the REPL loop calls `runTurn()` against that same session per
-message.
+original "fail fast" behavior for the required Anthropic case; `--help` exits
+before the key check), one-shot vs. interactive REPL. Skills are discovered
+from the package directory (where `index.js` lives), not `process.cwd()`, so
+an absolute-path invocation still finds `.skills/`. No other business logic —
+`createSession()` is called once per process; the REPL loop calls `runTurn()`
+against that same session per message.
 
 ### `src/skills.js` — the spec layer
 - `discoverSkills(rootDir)` — level 1. Returns `{ name, description, hints, dir }`
@@ -200,7 +202,7 @@ The loop should degrade, never die, mid-conversation:
 
 ## Testing strategy
 
-`npm test` — 77 tests, all offline, no API key. Node's built-in runner
+`npm test` — 79 tests, all offline, no API key. Node's built-in runner
 (`node:test`), fixtures in per-test temp dirs, nothing global.
 
 | Suite | What it proves | How |
