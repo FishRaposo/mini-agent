@@ -15,6 +15,8 @@ node index.js "prompt"                      # one-shot, needs ANTHROPIC_API_KEY 
 node index.js                               # interactive REPL, keeps history for the process
 node index.js --provider gemini "prompt"    # opt-in second provider, needs GEMINI_API_KEY instead
 node index.js --verbose "prompt"            # per-turn context report (see Key invariants below)
+node index.js --trust-project "prompt"      # opt in to project-level .skills/, .agents/skills/ under cwd
+node index.js "/welcome-me"                 # explicit activation: bypasses the model, loads by name
 ```
 
 No lint/typecheck scripts. Node `>=20`, ESM (`"type": "module"`). Dependencies are only
@@ -33,22 +35,46 @@ across two or three of these, not just one file:**
 - `index.js` — CLI entry: flag/env parsing (`parseArgs`, pure and exported specifically so it's
   unit-testable without spawning a subprocess — guarded by an `import.meta.url` check so
   importing it doesn't also run `main()`), the per-provider required-env-var preflight, REPL.
-  Skills are discovered relative to the package directory (where `index.js` lives), not
-  `process.cwd()`, so the CLI works regardless of invocation location; tools (`run_command`,
-  `read_file`) still operate on the real cwd.
+  Skills are discovered via `discoverAllSkills({cwd, home, packageRoot, trustProject})` across
+  three scopes — project (`process.cwd()`, only scanned when `--trust-project`/
+  `MINI_AGENT_TRUST_PROJECT` is set), user (`os.homedir()`), built-in (the package directory,
+  where `index.js` lives, always scanned) — so bundled skills are found regardless of invocation
+  location while project skills stay opt-in; tools (`run_command`, `read_file`) still operate on
+  the real cwd.
 - `src/agent.js` — the provider-agnostic loop. `createSession(skills, opts)` resolves a
   provider (by name via the registry, or a `provider` object directly — the seam tests use to
-  inject a fake one) and builds the system prompt + tools once, bound into a long-lived session.
-  `runTurn(session, prompt, skills, opts)` drives `session.step()` repeatedly: any requested
-  tool calls are executed and fed back together as the next `step()` input, until the model
-  returns final text. This function never touches a provider's wire format.
-- `src/skills.js` — the spec layer. `discoverSkills()` returns level-1 metadata only
-  (`name`/`description`/`hints`, never the body); `loadSkillInstructions()` loads the full body
-  lazily, only when a skill activates; `extractActivationHints()` pulls an optional level-1.5
-  slice (the SKILL.md's "When to Use" section + `compatibility` field) used only with `--eager`.
-- `src/tools.js` — `use_skill`, `run_command`, `read_file`, `fetch_url`. Tool defs are always
-  Anthropic-shaped (`input_schema`), regardless of the active provider — that's the canonical
-  shape since Anthropic is the required default; non-Anthropic providers translate away from it.
+  inject a fake one), filters `disable-model-invocation` skills out of the model-visible catalog,
+  and builds the system prompt + tools once (`buildSystemPrompt` omits the skills section
+  entirely when zero skills are visible, per the guide), bound into a long-lived session that
+  also carries a per-conversation `activatedSkillNames` set. `runTurn(session, prompt, skills,
+  opts)` first checks `parseExplicitActivation(prompt, skills)` for a leading `/skill-name`
+  token — matched against the full, unfiltered skill list, so `disable-model-invocation` skills
+  stay reachable this way — and injects that skill's content directly, bypassing the model
+  entirely; it then drives `session.step()` repeatedly, executing any requested tool calls and
+  feeding results back as the next `step()` input, until the model returns final text. Both
+  activation paths dedupe against the same `activatedSkillNames` set, so re-activating an
+  already-loaded skill returns a short notice instead of reloading its body. This function never
+  touches a provider's wire format.
+- `src/skills.js` — the spec layer. `discoverSkills(rootDir)` scans one root's `.skills/` then
+  `.agents/skills/` and returns level-1 metadata only (`name`/`description`/`hints`/
+  `disableModelInvocation`/`dir`, never the body); validation is lenient per the guide — only a
+  missing/empty `name`/`description` or unparseable YAML skips a skill, while a name/directory
+  mismatch, disallowed name characters, or a name over 64 chars are loaded anyway with a stderr
+  warning. A YAML parse failure is retried once against a copy with unquoted-colon values
+  auto-quoted (a common recoverable mistake) before giving up. `discoverAllSkills({cwd, home,
+  packageRoot, trustProject})` wraps this across the project/user/built-in scopes described
+  above and dedupes by name across scopes too. `loadSkillInstructions()` loads the full body
+  lazily, only when a skill activates; `listSkillResources()` lists a skill's bundled files
+  (level 3) without reading them; `extractActivationHints()` pulls an optional level-1.5 slice
+  (the SKILL.md's "When to Use" section + `compatibility` field) used only with `--eager`.
+- `src/tools.js` — `use_skill`, `run_command`, `read_file`, `fetch_url`. `use_skill` (via
+  `formatSkillContent()`) returns a structured `<skill_content name="...">` wrapper — the
+  instruction body, the skill's absolute directory, and a `<skill_resources>` file listing —
+  refuses to activate a `disable-model-invocation` skill (explicit user activation bypasses this
+  check in `agent.js`), and is deduped per-session against the `activatedSkillNames` set passed
+  in via `context`. Tool defs are always Anthropic-shaped (`input_schema`), regardless of the
+  active provider — that's the canonical shape since Anthropic is the required default;
+  non-Anthropic providers translate away from it.
 - `src/providers/` — the *only* place a specific model's wire format is known. The contract is
   documented at the top of `providers/index.js`: a provider is
   `{ name, requiredEnvVar?, createSession({system, tools}) }`; a session is one method,
@@ -65,9 +91,20 @@ across two or three of these, not just one file:**
   body enters context *only* after the model calls `use_skill`. This is the entire point of the
   progressive-disclosure design and is asserted directly in `test/agent.test.js` (what actually
   entered a session's `step()` calls), not just claimed.
-- `.skills/*/SKILL.md` is the primary skill location; `.agents/skills/` is also scanned as a
-  fallback, with `.skills/` winning on a name conflict (first directory searched wins) —
-  mirrors how Command Code itself resolves `.commandcode/skills/` vs. `.agents/skills/`.
+- Within any one root, `.skills/*/SKILL.md` is the primary skill location; `.agents/skills/` is
+  also scanned as a fallback, with `.skills/` winning on a name conflict (first directory
+  searched wins) — mirrors how Command Code itself resolves `.commandcode/skills/` vs.
+  `.agents/skills/`. Across roots, `discoverAllSkills()` scans up to three scopes in precedence
+  order — project (`cwd`, gated behind `--trust-project`/`MINI_AGENT_TRUST_PROJECT`; untrusted
+  by default since cwd may be an arbitrary, possibly untrusted, codebase), user (`home`),
+  built-in (the package directory) — and the first scope to claim a name wins on a cross-scope
+  conflict too, logged the same way as an intra-root shadow.
+- A skill can also be activated explicitly by the user via a leading `/skill-name` token in the
+  prompt (`parseExplicitActivation` in `agent.js`), bypassing the model entirely — this is the
+  only way to activate a skill flagged `disable-model-invocation: true`, since such skills are
+  hidden from the model-visible catalog and system prompt. Either activation path (explicit or
+  model-driven `use_skill`) is deduped against the same per-session `activatedSkillNames` set,
+  so re-activating an already-loaded skill returns a short notice instead of reloading its body.
 - Both provider adapters hold conversation history in a closure-scoped array inside
   `createSession()`. A failed `step()` call must roll back whatever it pushed into that array
   before rethrowing — without this, a single transient failure (rate limit, dropped connection)
@@ -83,8 +120,11 @@ across two or three of these, not just one file:**
   verbatim from the CommandCodeAI/agent-skills registry) is the source of truth for its required
   output; a different interpretation lives in `variants/welcome-me/`, swappable by copying the
   file over `.skills/welcome-me/SKILL.md`.
-- Invalid skills (bad frontmatter, name/directory mismatch, etc.) are skipped at discovery with
-  a stderr warning — never a crash.
+- Frontmatter validation is lenient per the guide: only a missing/empty `name`/`description` or
+  unparseable YAML is fatal (skipped at discovery with a stderr warning); a name/directory
+  mismatch, disallowed name characters, a name over 64 chars, or a non-boolean
+  `disable-model-invocation` value is loaded anyway with a stderr warning instead of being
+  skipped. Either way, an invalid skill never crashes the agent.
 
 ## Testing
 

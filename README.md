@@ -7,8 +7,11 @@ A second provider (Google Gemini) is also supported — see
 
 ## Quick start
 
-Run commands from this directory (`mini-agent/`). Skills load from the package
-itself; shell/file tools still use your current working directory.
+Run commands from this directory (`mini-agent/`). Skills load from three
+scopes — the package's own built-in `.skills/`, your user home directory, and
+(opt-in, via `--trust-project`) the current project — see "Where skills are
+discovered" below; shell/file tools always use your current working
+directory regardless of scope.
 
 ```bash
 npm install
@@ -89,6 +92,35 @@ On an unrelated prompt the report shows zero skill bodies loaded — the
 requirement that `welcome-me` must NOT be loaded into context is directly
 observable, not just claimed.
 
+### Explicit skill activation: `/skill-name`
+
+Prefix a prompt with a skill's exact name to activate it directly, per the
+guide's user-explicit activation pattern — bypassing the model's own
+matching entirely:
+
+```bash
+node index.js "/welcome-me"
+node index.js "/changelog-generator summarize the last 10 commits"
+```
+
+The skill's instructions are injected into context immediately — no
+`use_skill` tool call, no model judgment about whether it applies. Text
+after the skill name, if any, is handed to the model as the request to
+fulfill using the skill. A leading `/token` that matches no known skill name
+is not an error — it just falls through as an ordinary prompt, so
+slash-prefixed input you didn't mean as a skill invocation (a pasted file
+path, say) isn't blocked.
+
+This is also the *only* way to activate a skill whose frontmatter sets
+`disable-model-invocation: true` — such a skill is hidden from the
+model-visible catalog (so the model can never call `use_skill` on it) but
+stays reachable by a user who asks for it by name.
+
+Re-activating a skill that's already active in the current session — loaded
+either explicitly or via `use_skill` — is deduplicated: instead of reloading
+the full body, the CLI substitutes a short notice that its instructions are
+already in context.
+
 ## How the spec is implemented
 
 The core of the Agent Skills spec is **progressive disclosure** — an agent
@@ -116,22 +148,55 @@ keyword table deciding which skill fires. That is what the spec intends — the
 This is why "I'm new here, where do I start?" activates `welcome-me` even
 though it shares no keywords with the example prompt.
 
-Frontmatter validation follows the spec:
+Frontmatter validation follows the spec, but leniently, per the
+client-implementation guide's guidance to warn and load rather than reject
+where the spec violation doesn't block matching:
 
-- `name`: required, 1-64 chars, lowercase alphanumerics + single hyphens, no
-  leading/trailing hyphen, must match the directory name
-- `description`: required, 1-1024 chars
-- Invalid skills are skipped with a warning instead of crashing the agent
+- `name`: 1-64 chars, lowercase alphanumerics + single hyphens, no
+  leading/trailing hyphen, should match the directory name — but a name
+  that's too long, badly formatted, or mismatched with its directory is
+  loaded anyway (using the frontmatter's `name`, not the directory name)
+  with a stderr warning, not rejected
+- `description`: required, 1-1024 chars — an over-length description is
+  truncated to fit, with a warning, rather than rejected
+- Only a missing/empty `name` or `description`, or frontmatter that isn't
+  valid YAML, skips a skill outright, logged as a warning, never a crash. A
+  common real-world YAML mistake — an unquoted colon inside a description —
+  is auto-recovered before falling back to skipping.
+- `disable-model-invocation: true` hides a skill from the model-visible
+  catalog entirely; it stays reachable via explicit `/skill-name` user
+  activation — see below
 
-The spec leaves skill *location* to the host. This agent searches `.skills/`
-(the assignment's prescribed layout) first, then `.agents/skills/` (the
-emerging cross-harness convention) — first definition of a name wins, and
-shadowed duplicates are reported on stderr. This is the same precedence
-pattern [Command Code itself uses](https://commandcode.ai/docs/skills):
+### Where skills are discovered
+
+The spec leaves skill *location* to the host. Within any one root, this
+agent searches `.skills/` (the assignment's prescribed layout) first, then
+`.agents/skills/` (the emerging cross-harness convention) — first definition
+of a name wins, and shadowed duplicates are reported on stderr. This is the
+same precedence pattern [Command Code itself uses](https://commandcode.ai/docs/skills):
 `.agents/skills/` is picked up automatically with no migration needed, and
 the host's own folder (`.commandcode/skills/` there, `.skills/` here) takes
 priority on name conflicts — a project can rely on the generic standard while
 the host-specific folder always has the final word.
+
+Per the client-implementation guide's recommended scan order, that search
+additionally runs across three scopes, in precedence order (first scope to
+claim a name wins on a cross-scope conflict too):
+
+1. **project** — `.skills/` / `.agents/skills/` under the current working
+   directory. Only scanned when the project is trusted: pass
+   `--trust-project` or set `MINI_AGENT_TRUST_PROJECT`. Untrusted by
+   default, since cwd may be an arbitrary, possibly untrusted, codebase —
+   arbitrary SKILL.md content is effectively arbitrary instructions handed
+   to the model.
+2. **user** — the same two subfolders under your home directory. Always
+   scanned.
+3. **built-in** — the three skills that ship with this package (see below).
+   Always scanned, regardless of invocation location.
+
+If project-level skills exist on disk but the project isn't trusted, the CLI
+logs a one-line notice explaining they weren't loaded and how to opt in,
+rather than silently ignoring them.
 
 ## Skills included
 
@@ -209,16 +274,19 @@ disclosure levels map onto the code.
 npm test
 ```
 
-91 tests, fully offline — no API key required. The skills layer is tested
-against real fixture files (spec validation rules, lazy loading, BOM/CRLF
-tolerance); the agent loop runs against a **fake provider** that records
-every step, so the tests assert on what actually entered the model's
-context — including that a skill body appears *only after* a `use_skill`
-call; the tool executors are tested for real, including failure and
-truncation paths; both provider adapters (`test/providers/`) are tested
-against injected fake SDK clients / fetch, verifying their wire-format
-translation. What no offline test can prove is a specific model's actual
-matching judgment — see [SUBMISSION.md](SUBMISSION.md#how-i-verified-this-without-a-paid-anthropic-api-key)
+137 tests, fully offline — no API key required. The skills layer is tested
+against real fixture files (lenient spec validation rules, the unquoted-colon
+YAML recovery, lazy loading, BOM/CRLF tolerance, and multi-scope discovery
+across fake project/user/built-in roots); the agent loop runs against a
+**fake provider** that records every step, so the tests assert on what
+actually entered the model's context — including that a skill body appears
+*only after* a `use_skill` call or an explicit `/skill-name` activation, and
+that a repeat activation is deduped rather than reloaded; the tool executors
+are tested for real, including failure and truncation paths; both provider
+adapters (`test/providers/`) are tested against injected fake SDK clients /
+fetch, verifying their wire-format translation. What no offline test can
+prove is a specific model's actual matching judgment — see
+[SUBMISSION.md](SUBMISSION.md#how-i-verified-this-without-a-paid-anthropic-api-key)
 for exactly how that gap was verified, and honestly, without a paid
 Anthropic API key.
 
@@ -231,6 +299,7 @@ Anthropic API key.
 | `GEMINI_API_KEY` | — (required for the `gemini` provider) | Google AI Studio API key |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Override the Gemini model |
 | `MINI_AGENT_PROVIDER` | `anthropic` | Which provider to use — same as `--provider` |
+| `MINI_AGENT_TRUST_PROJECT` | unset (untrusted) | Load project-level (`cwd`) skills — same as `--trust-project` |
 
 | Flag | Purpose |
 |---|---|
@@ -238,3 +307,4 @@ Anthropic API key.
 | `--verbose`, `-v` | per-turn context report: what skill content entered context, and which provider |
 | `--eager` | pre-load activation hints (level 1.5) into the system prompt |
 | `--provider <name>` | `anthropic` (default) or `gemini` — overrides `MINI_AGENT_PROVIDER` |
+| `--trust-project` | opt in to loading project-level skills (`.skills/`, `.agents/skills/` under `cwd`) — overrides `MINI_AGENT_TRUST_PROJECT` |

@@ -366,9 +366,13 @@ instruction bodies sometimes suggest Unix-oriented shell (`find -printf`,
 skill may need the model to pick equivalent commands. That is skill content,
 not an agent bug — swap or edit a SKILL.md and behavior follows.
 
-Skills are discovered from the package directory (where `index.js` lives), so
-the CLI still finds `.skills/` if you invoke it via an absolute path. Tools
-(`run_command`, `read_file`) still use your current working directory.
+Skills are discovered across three scopes — project (`cwd`, opt-in via
+`--trust-project`), user (home directory), and built-in (the package
+directory, where `index.js` lives, always scanned regardless of invocation
+location) — so the CLI still finds its bundled `.skills/` if you invoke it
+via an absolute path. See the "Follow-up" section below for why project/user
+scopes were added after the original submission. Tools (`run_command`,
+`read_file`) still use your current working directory.
 
 ## Demo instructions
 
@@ -400,3 +404,128 @@ Bonus: run the same prompts against the second provider — set
 `GEMINI_API_KEY` (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey))
 and add `--provider gemini` to any command above. This is what I actually
 verified with — see "How I verified this" above.
+
+## Follow-up: closing gaps vs. the agentskills.io client-implementation guide
+
+After writing everything above, I went and read
+[agentskills.io's client-implementation guide](https://agentskills.io/client-implementation/adding-skills-support) —
+a companion to the spec itself, aimed specifically at people building a
+*host* (which is what this CLI is), rather than people authoring a skill —
+and diffed this codebase against it section by section. It surfaced six real
+gaps. Two were conformance bugs in behavior I already had (the empty-catalog
+system prompt, over-strict frontmatter validation); four were capabilities
+the guide recommends that I simply hadn't built — not because I'd weighed
+them and cut them (they don't appear in "What I deliberately did NOT build"
+above because I hadn't read the guide's recommendations for them yet), but
+because the original ~3-hour pass was scoped against the spec and the
+assignment, not this guide. Here's what changed, and why, one gap at a time:
+
+1. **Empty skill list no longer renders an empty catalog.** `buildSystemPrompt()`
+   in `agent.js` used to always render the "You have access to the following
+   skills" header and rules block, even with zero skills discovered — an
+   empty list under a real heading. The guide calls this out directly: an
+   empty catalog reads to the model as "skills exist, none apply here" rather
+   than "no skill system is even active," which can bias it against just
+   answering directly. Now a zero-skill discovery short-circuits
+   `buildSystemPrompt()` to the bare base prompt, no skills section at all.
+
+2. **Frontmatter validation is lenient, per the guide, not spec-literal.**
+   The original `validateFrontmatter()` treated every spec constraint
+   (name/directory mismatch, disallowed name characters, a name over 64
+   chars) as fatal — skip the whole skill. The guide's position is more
+   pragmatic: only a missing `name`/`description` or genuinely unparseable
+   frontmatter should block a skill outright, since those make the skill
+   unusable; a cosmetic spec violation like a mismatched directory name
+   doesn't stop the model from matching on the description, so the guide
+   says warn and load rather than silently lose a working skill over a
+   typo. I kept `name`/`description`-required and malformed-YAML as the two
+   fatal cases, and turned everything else into a stderr warning plus a load
+   (using the frontmatter's own `name`, not the directory's).
+
+3. **A YAML fallback recovers descriptions with an unquoted colon.** A side
+   effect of digging into "what should actually be fatal" for #2: an
+   unquoted colon inside a description value (`description: Use this when:
+   the user asks about X`) is invalid YAML — it parses as a nested mapping —
+   and would have hit the "unparseable frontmatter" fatal case even though
+   it's an extremely common, obviously-recoverable authoring mistake. Rather
+   than expand the fatal-vs-warning line further, `parseSkillFile()` now
+   retries once against a copy with such values auto-quoted
+   (`patchUnquotedColons()`) before giving up; if the patched retry also
+   fails, the *original* parse error is what surfaces, since the patch is
+   only a best-effort guess and its own error would be confusing.
+
+4. **`use_skill` returns the guide's structured result, not bare text.** The
+   tool used to return `loadSkillInstructions()`'s output directly — just the
+   markdown body, no metadata. The guide recommends wrapping an activated
+   skill's content so the model has unambiguous context for resolving the
+   relative paths a SKILL.md commonly references (`scripts/foo.py`,
+   `references/bar.md`). `formatSkillContent()` in `tools.js` now returns a
+   `<skill_content name="...">` element containing the instruction body, the
+   skill's absolute directory, and a `<skill_resources>` listing from the new
+   `listSkillResources()` (level-3 file names, not contents — those are still
+   read on demand through the existing tools) when the skill bundles files.
+   The skill `name` is XML-escaped before interpolation, since lenient
+   validation (#2) means a skill's `name` field is no longer guaranteed to be
+   attribute-safe.
+
+5. **Discovery scans project/user/built-in scopes, not just the package
+   directory.** This is the biggest structural change. The original
+   `discoverSkills()` had exactly one root — the package directory — which
+   was a deliberate simplification for the take-home (skills ship *with* the
+   agent), but the guide's recommended discovery order is project → user →
+   built-in, precisely so a user can drop a personal skill in their home
+   directory or a project can ship its own without touching the agent's
+   install. `discoverAllSkills({cwd, home, packageRoot, trustProject})` now
+   wraps the existing single-root `discoverSkills()` across all three, first
+   scope to claim a name wins (mirroring the existing intra-root
+   `.skills/`-then-`.agents/skills/` precedence, just one level up). The one
+   place I deliberately went beyond "just follow the guide": project-level
+   skills are gated behind a new `--trust-project` flag /
+   `MINI_AGENT_TRUST_PROJECT` env var and off by default. The guide discusses
+   discovery order, not trust — but `cwd` can be an arbitrary, freshly cloned
+   codebase, and a SKILL.md's instructions carry the same authority as any
+   other tool result once loaded. Auto-loading and matching against
+   arbitrary project content by default felt like exactly the kind of
+   quiet-scope-creep-into-a-security-issue I'd flagged for `fetch_url`
+   earlier in this document, so I made project skills opt-in rather than
+   ship the guide's order uncritically. User and built-in scopes carry no
+   such risk (you either control your home directory or the package itself),
+   so both are scanned unconditionally.
+
+6. **Explicit `/skill-name` activation, plus dedup, plus an opt-out for
+   model-driven matching.** Three related additions, all from the guide's
+   "activation" section: (a) a user can now open a prompt with `/skill-name`
+   to activate a skill directly — `parseExplicitActivation()` in `agent.js`
+   recognizes the leading token, and `runTurn()` injects that skill's
+   `formatSkillContent()` output before the model ever sees the prompt,
+   bypassing its own matching entirely; an unmatched `/token` just falls
+   through as ordinary text rather than erroring, so it's safe to ship
+   without a false-positive risk on someone's `/`-prefixed paste. (b) Both
+   activation paths — explicit and the model's own `use_skill` — now check
+   a per-session `activatedSkillNames` set before loading, so asking for an
+   already-active skill again returns a short notice instead of burning
+   context on a duplicate body; previously nothing stopped a model (or a
+   chatty user) from reloading the same skill every turn. (c) A skill's
+   frontmatter can set `disable-model-invocation: true` to be hidden from
+   the model-visible catalog and the `use_skill` enum entirely, while
+   staying reachable through explicit activation — useful for a skill that's
+   dangerous or expensive enough that you don't want the model deciding on
+   its own to invoke it, without removing it from the filesystem. None of
+   the three shipped skills use this flag; it's there for skill authors who
+   need it.
+
+All six were implemented with tests first, in the same style as the original
+build — `npm test` went from 91 to 137, still fully offline, no API key,
+mocking at the same Session boundary as before. I re-read `README.md` and
+`ARCHITECTURE.md` afterward and updated both (and `CLAUDE.md`) to describe
+the new discovery order, the lenient validation rules, and the two
+activation paths — the "Skills included" and "Providers" sections above are
+unaffected, since none of this touches which skills ship or how a provider
+is selected.
+
+One thing I did *not* do: go back and edit "What I deliberately did NOT
+build" to remove these items, or pretend I'd scoped them out originally.
+I hadn't — I'd simply have missed them without a second read against a doc
+written for host implementers specifically. Leaving the original section
+intact and adding this one instead felt like the more honest record of what
+actually happened.
