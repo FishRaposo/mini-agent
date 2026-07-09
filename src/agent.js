@@ -12,11 +12,20 @@
  */
 
 import { createProvider } from "./providers/index.js";
-import { buildTools, executeTool } from "./tools.js";
+import { buildTools, executeTool, formatSkillContent } from "./tools.js";
 
 const MAX_ITERATIONS = 15; // safety cap on the tool loop
 
 export function buildSystemPrompt(skills, { eager = false } = {}) {
+  const base = `You are mini-agent, a coding agent running as a CLI in the user's \
+current working directory. You can run shell commands, read files, and fetch \
+URLs to get work done.`;
+
+  // Per the guide: when there are no skills, don't show an empty catalog or
+  // rules block — an empty "You have access to the following skills" section
+  // would confuse the model into thinking skills exist when none do.
+  if (skills.length === 0) return base;
+
   // Level 1 per spec: name + description only. With --eager (level 1.5), each
   // entry also carries the skill's activation hints ("When to Use" section,
   // compatibility) — still never the instructions body.
@@ -31,9 +40,7 @@ export function buildSystemPrompt(skills, { eager = false } = {}) {
     })
     .join("\n");
 
-  return `You are mini-agent, a coding agent running as a CLI in the user's \
-current working directory. You can run shell commands, read files, and fetch \
-URLs to get work done.
+  return `${base}
 
 You have access to the following skills (per the Agent Skills specification):
 
@@ -65,8 +72,14 @@ with it, exactly as specified.`;
  */
 export function createSession(skills, { eager = false, providerName, provider } = {}) {
   provider ??= createProvider(providerName);
-  const system = buildSystemPrompt(skills, { eager });
-  const tools = buildTools(skills);
+  // Per the guide's "Filtering" section: hide skills flagged
+  // disable-model-invocation entirely from the model-visible catalog, rather
+  // than listing them and blocking at activation time. Such skills remain
+  // reachable only via explicit user activation (parseExplicitActivation),
+  // which is always called with the full, unfiltered skills list.
+  const visibleSkills = skills.filter((s) => !s.disableModelInvocation);
+  const system = buildSystemPrompt(visibleSkills, { eager });
+  const tools = buildTools(visibleSkills);
   const inner = provider.createSession({ system, tools });
 
   return {
@@ -74,7 +87,29 @@ export function createSession(skills, { eager = false, providerName, provider } 
     providerName: provider.name,
     systemPromptChars: system.length,
     eager,
+    activatedSkillNames: new Set(),
   };
+}
+
+/**
+ * Recognize a user prompt that explicitly requests a skill by name, per the
+ * guide's "User-explicit activation" pattern: a leading `/skill-name` token.
+ * Only a token that exactly matches a real, discovered skill name triggers
+ * activation — an unmatched `/token` (e.g. a file path the user pasted) is
+ * NOT an error, it just falls through as an ordinary prompt, since blocking
+ * on it would break legitimate slash-prefixed input.
+ *
+ * Must be called with the FULL, unfiltered skills list (not the
+ * model-visible subset): disable-model-invocation skills can't be
+ * auto-triggered by the model, but a user can still explicitly ask for them.
+ */
+export function parseExplicitActivation(prompt, skills) {
+  const match = /^\/(\S+)[ \t]*([\s\S]*)$/.exec(prompt);
+  if (!match) return null;
+  const [, name, rest] = match;
+  const skill = skills.find((s) => s.name === name);
+  if (!skill) return null;
+  return { skill, rest: rest.trim() };
 }
 
 /** Run one user turn to completion: repeatedly step the session, executing
@@ -82,6 +117,31 @@ export function createSession(skills, { eager = false, providerName, provider } 
 export async function runTurn(session, userPrompt, skills, { verbose = false } = {}) {
   const activatedSkills = []; // skill bodies pulled into context this turn
   let input = userPrompt;
+
+  const explicit = parseExplicitActivation(userPrompt, skills);
+  if (explicit) {
+    const { skill, rest } = explicit;
+    let injected;
+    const alreadyActive = session.activatedSkillNames.has(skill.name);
+    if (alreadyActive) {
+      injected =
+        `The "${skill.name}" skill was already activated earlier in this ` +
+        `conversation — its instructions are already in context.`;
+    } else {
+      injected = formatSkillContent(skill);
+      session.activatedSkillNames.add(skill.name);
+    }
+    console.error(`\n[skill activated (explicit): ${skill.name}]`);
+    activatedSkills.push({
+      name: skill.name,
+      chars: injected.length,
+      explicit: true,
+      deduped: alreadyActive,
+    });
+    input = rest
+      ? `${injected}\n\nNow handle this request: ${rest}`
+      : `${injected}\n\nFollow the skill's instructions above.`;
+  }
 
   for (let i = 0; i < MAX_ITERATIONS; i++) {
     const { toolCalls } = await session.step(input, {
@@ -99,14 +159,25 @@ export async function runTurn(session, userPrompt, skills, { verbose = false } =
     for (const call of toolCalls) {
       let content;
       let isError = false;
+      // Captured BEFORE execution: executeTool() adds the name to this same
+      // set as a side effect of a real (non-deduped) load, so this is the
+      // only point where "was it already active" can still be observed.
+      const alreadyActive =
+        call.name === "use_skill" && session.activatedSkillNames.has(call.input?.name);
       try {
-        content = await executeTool(call.name, call.input, skills);
+        content = await executeTool(call.name, call.input, skills, {
+          activatedSkillNames: session.activatedSkillNames,
+        });
       } catch (err) {
         content = `Error: ${err.message}`;
         isError = true;
       }
       if (call.name === "use_skill" && !isError) {
-        activatedSkills.push({ name: call.input.name, chars: content.length });
+        activatedSkills.push({
+          name: call.input.name,
+          chars: content.length,
+          deduped: alreadyActive,
+        });
       }
       results.push({ id: call.id, name: call.name, content, isError });
     }
@@ -127,22 +198,34 @@ function printContextReport(session, skills, activatedSkills) {
   const level1 = session.eager
     ? "name + description + activation hints (--eager) of"
     : "only the name + description of";
+  // Must match createSession()'s filtering exactly: disable-model-invocation
+  // skills never enter the system prompt, so the report's level-1 count has
+  // to reflect that same subset, not the full (possibly larger) skills list
+  // the caller passes in for explicit-activation purposes.
+  const visibleSkillCount = skills.filter((s) => !s.disableModelInvocation).length;
 
   console.error("\n[context report]");
   console.error(`  provider: ${session.providerName}`);
   console.error(
     `  level 1${session.eager ? ".5" : ""} — system prompt: ${session.systemPromptChars} chars ` +
       `(~${approxTokens(session.systemPromptChars)} tokens), containing ${level1} ` +
-      `${skills.length} skill(s)`
+      `${visibleSkillCount} skill(s)`
   );
   if (activatedSkills.length === 0) {
     console.error("  level 2 — skill bodies loaded into context: none");
   } else {
-    for (const { name, chars } of activatedSkills) {
-      console.error(
-        `  level 2 — skill body loaded: ${name} ` +
-          `(${chars} chars, ~${approxTokens(chars)} tokens)`
-      );
+    for (const { name, chars, explicit, deduped } of activatedSkills) {
+      const suffix = explicit ? " (explicit)" : "";
+      if (deduped) {
+        // A no-op re-activation: no fresh skill body actually entered
+        // context, so this must never be printed identically to a real load.
+        console.error(`  level 2 — skill already active (no new content loaded): ${name}${suffix}`);
+      } else {
+        console.error(
+          `  level 2 — skill body loaded: ${name}${suffix} ` +
+            `(${chars} chars, ~${approxTokens(chars)} tokens)`
+        );
+      }
     }
   }
 }

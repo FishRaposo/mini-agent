@@ -11,7 +11,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { loadSkillInstructions } from "./skills.js";
+import { loadSkillInstructions, listSkillResources } from "./skills.js";
 
 const COMMAND_TIMEOUT_MS = 30_000;
 const FETCH_TIMEOUT_MS = 30_000;
@@ -80,14 +80,72 @@ export function buildTools(skills) {
   ];
 }
 
+const XML_ATTR_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+
+/**
+ * Escape a value for safe interpolation into a double-quoted XML/HTML-style
+ * attribute. Frontmatter validation is lenient about `name` (spec violations
+ * are warnings, not fatal — see skills.js's validateFrontmatter), so a
+ * malicious or malformed name could otherwise contain a `"` or `<`/`>` and
+ * break out of the <skill_content name="..."> wrapper's attribute, injecting
+ * fake tags into the model's context.
+ */
+function escapeXmlAttr(value) {
+  return String(value).replace(/[&<>"]/g, (c) => XML_ATTR_ESCAPES[c]);
+}
+
+/**
+ * Build the structured wrapper the guide recommends around an activated
+ * skill's content: the raw instruction body, the skill's absolute directory
+ * (so relative resource paths in the body are unambiguous), and a listing of
+ * bundled resource files (level 3), if any.
+ */
+export function formatSkillContent(skill) {
+  const body = loadSkillInstructions(skill);
+  const { files, truncated } = listSkillResources(skill);
+
+  let resourcesBlock = "";
+  if (files.length > 0) {
+    const fileLines = files.map((f) => `  <file>${f}</file>`);
+    if (truncated) fileLines.push("  <!-- listing truncated -->");
+    resourcesBlock = `\n\n<skill_resources>\n${fileLines.join("\n")}\n</skill_resources>`;
+  }
+
+  return (
+    `<skill_content name="${escapeXmlAttr(skill.name)}">\n` +
+    `${body}\n\n` +
+    `Skill directory: ${skill.dir}\n` +
+    `Relative paths in this skill are relative to the skill directory.` +
+    `${resourcesBlock}\n` +
+    `</skill_content>`
+  );
+}
+
 /** Execute one tool call and return its result as a string. */
-export async function executeTool(name, input, skills) {
+export async function executeTool(name, input, skills, context = {}) {
   switch (name) {
     case "use_skill": {
       const skill = skills.find((s) => s.name === input.name);
       if (!skill) return `Error: no skill named "${input.name}"`;
+
+      if (skill.disableModelInvocation) {
+        return (
+          `Error: the skill "${skill.name}" cannot be activated by the model. ` +
+          `It is restricted to explicit activation by the user only.`
+        );
+      }
+
+      if (context.activatedSkillNames?.has(skill.name)) {
+        console.error(`\n[skill already active: ${skill.name}]`);
+        return (
+          `The "${skill.name}" skill was already activated earlier in this ` +
+          `conversation — its instructions are already in context.`
+        );
+      }
+
       console.error(`\n[skill activated: ${skill.name}]`);
-      return loadSkillInstructions(skill);
+      context.activatedSkillNames?.add(skill.name);
+      return formatSkillContent(skill);
     }
 
     case "run_command": {

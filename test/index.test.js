@@ -79,3 +79,49 @@ test("--provider followed by another flag is treated as a missing value", () => 
   assert.equal(result.verbose, true);
   assert.equal(result.prompt, "hi");
 });
+
+test("defaults trustProject to false with neither --trust-project nor the env var", () => {
+  const result = parseArgs(["hello"], {});
+  assert.equal(result.trustProject, false);
+});
+
+test("--trust-project sets trustProject true and is stripped from the prompt", () => {
+  const result = parseArgs(["--trust-project", "hello", "there"], {});
+  assert.equal(result.trustProject, true);
+  assert.equal(result.prompt, "hello there");
+});
+
+test("MINI_AGENT_TRUST_PROJECT env var sets trustProject true", () => {
+  const result = parseArgs(["hi"], { MINI_AGENT_TRUST_PROJECT: "1" });
+  assert.equal(result.trustProject, true);
+});
+
+test("MINI_AGENT_TRUST_PROJECT treats falsy-looking string values as false, not just Boolean() truthiness", () => {
+  for (const falsy of ["false", "False", "FALSE", "0", "no", "off"]) {
+    const result = parseArgs(["hi"], { MINI_AGENT_TRUST_PROJECT: falsy });
+    assert.equal(
+      result.trustProject,
+      false,
+      `MINI_AGENT_TRUST_PROJECT="${falsy}" must be treated as disabled, not enabled`
+    );
+  }
+});
+
+test("MINI_AGENT_TRUST_PROJECT treats other non-empty values as true", () => {
+  for (const truthy of ["true", "yes", "on", "1"]) {
+    const result = parseArgs(["hi"], { MINI_AGENT_TRUST_PROJECT: truthy });
+    assert.equal(result.trustProject, true, `MINI_AGENT_TRUST_PROJECT="${truthy}" must enable trust`);
+  }
+});
+
+test("--trust-project and other flags/prompt words can be interleaved in any order", () => {
+  const result = parseArgs(
+    ["hello", "--verbose", "--trust-project", "--provider", "gemini", "there", "--eager"],
+    {}
+  );
+  assert.equal(result.trustProject, true);
+  assert.equal(result.providerName, "gemini");
+  assert.equal(result.verbose, true);
+  assert.equal(result.eager, true);
+  assert.equal(result.prompt, "hello there");
+});

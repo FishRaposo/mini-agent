@@ -18,6 +18,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
 
@@ -70,7 +71,10 @@ export function discoverSkills(rootDir = process.cwd()) {
         const { frontmatter, body } = parseSkillFile(
           fs.readFileSync(skillFile, "utf8")
         );
-        validateFrontmatter(frontmatter, entry.name);
+        const warnings = validateFrontmatter(frontmatter, entry.name);
+        for (const warning of warnings) {
+          console.error(`[skills] Loading "${relDir}/${entry.name}" leniently: ${warning}`);
+        }
         if (seen.has(frontmatter.name)) {
           console.error(
             `[skills] Skipping "${relDir}/${entry.name}": shadowed by an ` +
@@ -83,6 +87,7 @@ export function discoverSkills(rootDir = process.cwd()) {
           name: frontmatter.name,
           description: frontmatter.description,
           hints: extractActivationHints(frontmatter, body),
+          disableModelInvocation: frontmatter["disable-model-invocation"] === true,
           dir,
         });
       } catch (err) {
@@ -95,6 +100,75 @@ export function discoverSkills(rootDir = process.cwd()) {
 }
 
 /**
+ * Multi-scope skill discovery/orchestration, per the guide's "Where to scan"
+ * and "Trust considerations" sections. Scans up to three scopes, in
+ * precedence order (first scope to claim a name wins on collision):
+ *
+ *   1. "project" (`cwd`)        — only scanned when `trustProject` is true.
+ *   2. "user"    (`home`)       — always scanned (skipped if `home` is falsy).
+ *   3. "built-in" (`packageRoot`) — only scanned when `packageRoot` is given.
+ *
+ * Each scope is scanned with the existing single-root `discoverSkills()`
+ * (which itself already does first-name-wins between `.skills/` and
+ * `.agents/skills/` within that one root). This function additionally
+ * dedups by name ACROSS scopes and logs a warning for any later duplicate.
+ *
+ * When project-level skills exist on disk but `trustProject` is false, an
+ * informational (not per-skill) warning is logged once explaining they were
+ * not loaded and how to opt in.
+ */
+export function discoverAllSkills({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  packageRoot,
+  trustProject = false,
+} = {}) {
+  const scopes = [];
+
+  if (trustProject) {
+    scopes.push({ label: "project", root: cwd });
+  } else if (
+    cwd &&
+    (fs.existsSync(path.join(cwd, ".skills")) ||
+      fs.existsSync(path.join(cwd, ".agents", "skills")))
+  ) {
+    console.error(
+      `[skills] Project-level skills were found in "${cwd}" but were not loaded ` +
+        `because this project is not trusted. Re-run with --trust-project, or set ` +
+        `the MINI_AGENT_TRUST_PROJECT environment variable, to enable them.`
+    );
+  }
+
+  if (home) {
+    scopes.push({ label: "user", root: home });
+  }
+
+  if (packageRoot) {
+    scopes.push({ label: "built-in", root: packageRoot });
+  }
+
+  const skills = [];
+  const claimedBy = new Map(); // skill name -> the scope that already claimed it
+
+  for (const scope of scopes) {
+    for (const skill of discoverSkills(scope.root)) {
+      const claimant = claimedBy.get(skill.name);
+      if (claimant) {
+        console.error(
+          `[skills] Skipping "${skill.name}" from ${scope.label} scope ("${scope.root}"): ` +
+            `already claimed by ${claimant.label} scope ("${claimant.root}")`
+        );
+        continue;
+      }
+      claimedBy.set(skill.name, scope);
+      skills.push(skill);
+    }
+  }
+
+  return skills;
+}
+
+/**
  * Load the full SKILL.md instructions for one skill (level 2).
  * Called only when the model decides the skill is relevant.
  */
@@ -102,6 +176,48 @@ export function loadSkillInstructions(skill) {
   const raw = fs.readFileSync(path.join(skill.dir, "SKILL.md"), "utf8");
   const { body } = parseSkillFile(raw);
   return body.trim();
+}
+
+/**
+ * List a skill's on-disk resources (level 3: scripts/, references/,
+ * assets/, or anything else alongside SKILL.md), without reading their
+ * contents — the agent's own file/shell tools load them on demand. Returns
+ * POSIX-style relative paths (forward slashes, even on Windows) rooted at
+ * `skill.dir`, excluding the top-level SKILL.md itself.
+ *
+ * Caps the walk at `maxFiles` entries so a huge or pathological skill
+ * directory can't blow up context; `truncated` reports whether the cap was
+ * hit before the walk finished.
+ */
+export function listSkillResources(skill, { maxFiles = 50 } = {}) {
+  const files = [];
+  let truncated = false;
+
+  function walk(dir, relPrefix) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (truncated) return;
+      const relPath = relPrefix ? path.join(relPrefix, entry.name) : entry.name;
+      if (entry.isDirectory()) {
+        walk(path.join(dir, entry.name), relPath);
+      } else if (entry.isFile()) {
+        if (relPrefix === "" && entry.name === "SKILL.md") continue;
+        if (files.length >= maxFiles) {
+          truncated = true;
+          return;
+        }
+        files.push(relPath.split(path.sep).join("/"));
+      }
+    }
+  }
+
+  walk(skill.dir, "");
+  return { files, truncated };
 }
 
 /**
@@ -161,31 +277,106 @@ function parseSkillFile(raw) {
   if (!match) {
     throw new Error("SKILL.md must start with YAML frontmatter delimited by ---");
   }
-  const frontmatter = yaml.load(match[1]);
+
+  let frontmatter;
+  try {
+    frontmatter = yaml.load(match[1]);
+  } catch (err) {
+    // Malformed-but-common YAML in the wild: an unquoted colon inside a
+    // scalar value (e.g. `description: Use this skill when: the user asks
+    // about PDFs`). Retry once against a patched copy that quotes such
+    // values; if that ALSO fails, surface the ORIGINAL error, since the
+    // patched text is only a best-effort guess and its own error message
+    // would be confusing.
+    try {
+      frontmatter = yaml.load(patchUnquotedColons(match[1]));
+    } catch {
+      throw err;
+    }
+  }
   if (!frontmatter || typeof frontmatter !== "object") {
     throw new Error("frontmatter must be a YAML mapping");
   }
   return { frontmatter, body: match[2] };
 }
 
-/** Enforce the spec's constraints on required frontmatter fields. */
+/**
+ * Best-effort repair for frontmatter lines like `key: value: more text`,
+ * where the value contains an extra unquoted colon that makes it invalid
+ * YAML (it would otherwise parse as a nested mapping). Wraps such values in
+ * double quotes so `yaml.load` can retry. Lines that are already quoted, are
+ * a YAML flow/block structure (`[`, `{`, `|`, `>`), or are list items
+ * (`- `) are left untouched.
+ */
+function patchUnquotedColons(text) {
+  const lines = text.split(/\r?\n/);
+  const patched = lines.map((line) => {
+    const m = line.match(/^(\s*)([A-Za-z0-9_-]+):[ \t](.+)$/);
+    if (!m) return line;
+    const [, indent, key, rawValue] = m;
+    const value = rawValue.trimEnd();
+    if (!value) return line;
+    if (/^['"[{|>]/.test(value)) return line; // already quoted or a YAML structure
+    if (/^-\s/.test(value)) return line; // list item
+    if (!/:(\s|$)/.test(value)) return line; // no extra unquoted colon to fix
+    const escaped = value.replace(/"/g, '\\"');
+    return `${indent}${key}: "${escaped}"`;
+  });
+  return patched.join("\n");
+}
+
+/**
+ * Enforce the spec's constraints on required frontmatter fields.
+ *
+ * Per the "lenient validation" guidance: only a missing/empty `name` or a
+ * missing/empty `description` are fatal (thrown). Everything else --  a
+ * `name` that mismatches the directory, uses disallowed characters, or
+ * exceeds 64 chars; a `description` over 1024 chars; a non-boolean
+ * `disable-model-invocation` value -- is loaded anyway (using the
+ * frontmatter's name as-is, not the directory name, and a description
+ * truncated to fit) and this function returns an array of warning strings
+ * for the caller to log instead of throwing for those cases.
+ */
 function validateFrontmatter(fm, dirName) {
-  if (typeof fm.name !== "string" || fm.name.length < 1 || fm.name.length > 64) {
-    throw new Error('"name" is required and must be 1-64 characters');
+  if (typeof fm.name !== "string" || fm.name.trim().length < 1) {
+    throw new Error('"name" is required and must be a non-empty string');
+  }
+  if (typeof fm.description !== "string" || fm.description.trim().length < 1) {
+    throw new Error('"description" is required and must be a non-empty string');
+  }
+
+  const warnings = [];
+  if (fm.description.length > 1024) {
+    warnings.push(
+      `"description" exceeds the 1024-character limit (${fm.description.length} chars) ` +
+        `and was truncated`
+    );
+    fm.description = fm.description.slice(0, 1024);
+  }
+  if (fm.name.length > 64) {
+    warnings.push(
+      `"name" ("${fm.name}") exceeds the 64-character limit (${fm.name.length} chars)`
+    );
   }
   if (!NAME_PATTERN.test(fm.name)) {
-    throw new Error(
-      '"name" may only contain lowercase letters, digits, and single hyphens'
+    warnings.push(
+      `"name" ("${fm.name}") does not match the required lowercase-alphanumeric-and-` +
+        `single-hyphen format`
     );
   }
   if (fm.name !== dirName) {
-    throw new Error(`"name" (${fm.name}) must match the directory name (${dirName})`);
+    warnings.push(
+      `"name" ("${fm.name}") does not match its directory name ("${dirName}")`
+    );
   }
   if (
-    typeof fm.description !== "string" ||
-    fm.description.trim().length < 1 ||
-    fm.description.length > 1024
+    Object.prototype.hasOwnProperty.call(fm, "disable-model-invocation") &&
+    typeof fm["disable-model-invocation"] !== "boolean"
   ) {
-    throw new Error('"description" is required and must be 1-1024 characters');
+    warnings.push(
+      `"disable-model-invocation" (${JSON.stringify(fm["disable-model-invocation"])}) is not ` +
+        `a boolean; it will be treated as false (model-invocable) unless the value is exactly \`true\``
+    );
   }
+  return warnings;
 }

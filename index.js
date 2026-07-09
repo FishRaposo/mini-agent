@@ -19,12 +19,18 @@
  *                      the assignment's required Sonnet-powered behavior).
  *                      Same as setting MINI_AGENT_PROVIDER; the flag wins if
  *                      both are given. See SUBMISSION.md for why this exists.
+ *   --trust-project    opt in to loading project-level skills (.skills/,
+ *                      .agents/skills/ under the current working directory).
+ *                      Same as setting MINI_AGENT_TRUST_PROJECT. Project
+ *                      skills are untrusted by default since cwd may be an
+ *                      arbitrary, possibly untrusted, codebase.
  */
 
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { discoverSkills } from "./src/skills.js";
+import { discoverAllSkills } from "./src/skills.js";
 import { createSession, runTurn } from "./src/agent.js";
 import { createProvider, PROVIDER_NAMES } from "./src/providers/index.js";
 
@@ -42,21 +48,44 @@ Flags:
   --verbose, -v           per-turn context report (progressive disclosure)
   --eager                 pre-load activation hints (level 1.5) into the system prompt
   --provider <name>       anthropic (default) or gemini
+  --trust-project         opt in to loading project-level skills (.skills/, .agents/skills/)
 
 Env:
   ANTHROPIC_API_KEY       required for --provider anthropic
   GEMINI_API_KEY          required for --provider gemini
   MINI_AGENT_PROVIDER     default provider when --provider is omitted
+  MINI_AGENT_TRUST_PROJECT  set to trust project-level skills, same as --trust-project
   ANTHROPIC_MODEL         override Anthropic model (default: claude-sonnet-5)
   GEMINI_MODEL            override Gemini model (default: gemini-2.5-flash)
 `;
 
+/**
+ * Parse a boolean-ish env var. Unset/empty is false; "0"/"false"/"no"/"off"
+ * (case-insensitive) are explicitly false too; any other non-empty value is
+ * true. Plain `Boolean(str)` would treat the string "false" as truthy, which
+ * would silently defeat the entire point of an opt-out env var like
+ * MINI_AGENT_TRUST_PROJECT.
+ */
+function isTruthyEnv(value) {
+  if (!value) return false;
+  return !["0", "false", "no", "off"].includes(value.trim().toLowerCase());
+}
+
 /** Pure so it's directly testable — see test/index.test.js. */
 export function parseArgs(argv, env = process.env) {
-  const BOOLEAN_FLAGS = new Set(["--verbose", "-v", "--eager", "--help", "-h"]);
+  const BOOLEAN_FLAGS = new Set([
+    "--verbose",
+    "-v",
+    "--eager",
+    "--help",
+    "-h",
+    "--trust-project",
+  ]);
   const verbose = argv.includes("--verbose") || argv.includes("-v");
   const eager = argv.includes("--eager");
   const help = argv.includes("--help") || argv.includes("-h");
+  const trustProject =
+    argv.includes("--trust-project") || isTruthyEnv(env.MINI_AGENT_TRUST_PROJECT);
 
   let providerName = env.MINI_AGENT_PROVIDER || "anthropic";
   let providerMissingValue = false;
@@ -83,6 +112,7 @@ export function parseArgs(argv, env = process.env) {
     verbose,
     eager,
     help,
+    trustProject,
     providerName,
     providerMissingValue,
     prompt: promptArgs.join(" ").trim(),
@@ -94,6 +124,7 @@ async function main() {
     verbose,
     eager,
     help,
+    trustProject,
     providerName,
     providerMissingValue,
     prompt: oneShotPrompt,
@@ -134,7 +165,12 @@ async function main() {
     return;
   }
 
-  const skills = discoverSkills(PACKAGE_ROOT);
+  const skills = discoverAllSkills({
+    cwd: process.cwd(),
+    home: os.homedir(),
+    packageRoot: PACKAGE_ROOT,
+    trustProject,
+  });
   console.error(
     `[mini-agent] provider: ${providerName} | ${skills.length} skill(s) available: ` +
       (skills.map((s) => s.name).join(", ") || "none")
