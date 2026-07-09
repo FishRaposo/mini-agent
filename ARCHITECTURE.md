@@ -166,8 +166,11 @@ message.
 
 ### `src/agent.js` — the provider-agnostic loop
 - `buildSystemPrompt(skills, { eager })` — renders the skill list and the
-  three rules the model follows (match → load → obey exactly; no match → no
-  load; one skill at a time). Per the guide, an empty skill list short-circuits
+  four rules the model follows (match → load → obey exactly; no match → no
+  load; never activate more than one skill unless the task genuinely
+  requires it; no narration before/between tool calls — an activated
+  skill's response must BEGIN with its required header/format exactly).
+  Per the guide, an empty skill list short-circuits
   to just the base prompt — no "you have access to the following skills"
   section and no rules block — rather than rendering an empty catalog that
   could confuse the model into thinking skills exist when none do.
@@ -205,6 +208,17 @@ message.
   active this session — via either path — never reloads its body twice. This
   function never touches a provider's wire format — that's the whole point
   of the Session contract.
+- `printContextReport(session, skills, activatedSkills)` — powers
+  `--verbose`'s per-turn output: which provider is active, the level (1 or
+  1.5 with `--eager`) and size of the system prompt, and which skill bodies
+  actually entered context this turn. Its level-1 skill count is filtered by
+  `!s.disableModelInvocation` the same way `createSession()` filters the
+  model-visible catalog — using the raw, possibly-larger `skills` list
+  `runTurn()` receives would misreport how many skills the model can
+  actually see. It labels a deduped re-activation ("skill already active (no
+  new content loaded)") distinctly from a real body load ("skill body
+  loaded"), since a no-op re-activation must never be reported as if fresh
+  content entered context.
 - Model selection (`claude-sonnet-5` default, `ANTHROPIC_MODEL` override) and
   the required-key check now live in `src/providers/anthropic.js`, not here.
 
@@ -254,8 +268,11 @@ than the codebase adopting a third, invented-for-no-one neutral schema.
 parameter is an enum of the discovered skill names, so the model cannot
 hallucinate a skill; the tool is omitted entirely when `skills` is empty (an
 empty `enum` is invalid JSON Schema). `executeTool()` is the single dispatch
-point; every executor returns a string (truncated to 20k chars) and reports
-failures as text so the model can react. Provider-agnostic — this file
+point; every executor returns a string and reports failures as text so the
+model can react. `run_command`, `read_file`, and `fetch_url` truncate their
+output to 20k chars — `use_skill`'s `<skill_content>` output is deliberately
+not truncated, since a skill's full body must enter context intact.
+Provider-agnostic — this file
 needed zero changes when the provider abstraction was added, which is
 itself evidence the layering was right from the start.
 
@@ -328,7 +345,7 @@ The loop should degrade, never die, mid-conversation:
 | Suite | What it proves | How |
 |---|---|---|
 | `test/skills.test.js` | spec conformance: lenient frontmatter validation (warn+load on name/dir mismatch, bad name format/length; skip only on missing name/description or unparseable YAML), the unquoted-colon YAML recovery, lazy body loading, BOM/CRLF tolerance, hint extraction boundaries, `listSkillResources()`'s listing/cap, and `discoverAllSkills()`'s project/user/built-in precedence including the untrusted-project notice and cross-scope shadowing | real files in temp `.skills/` trees, including fake `cwd`/`home`/`packageRoot` roots |
-| `test/agent.test.js` | the graded behavior: metadata-only system prompt (and that an empty skill list omits the catalog entirely), body enters context only after `use_skill`, `disable-model-invocation` skills hidden from the model-visible catalog, `/skill-name` explicit activation (`parseExplicitActivation()` plus the end-to-end injection path, including reaching a hidden skill), dedup across both activation paths and across turns, multi-tool dispatch, `isError` flow, iteration cap, history preserved by session reuse | fake provider (`test/helpers.js`) that replays scripted `{text, toolCalls}` responses and records every `createSession`/`step` call, so tests assert on *what actually entered context* |
+| `test/agent.test.js` | the graded behavior: metadata-only system prompt (and that an empty skill list omits the catalog entirely), body enters context only after `use_skill`, `disable-model-invocation` skills hidden from the model-visible catalog, `/skill-name` explicit activation (`parseExplicitActivation()` plus the end-to-end injection path, including reaching a hidden skill), dedup across both activation paths and across turns, multi-tool dispatch, `isError` flow, iteration cap, history preserved by session reuse; plus `--verbose`'s context report specifically: provider/level-1/eager labeling, that the level-1 skill count reflects only model-visible (non-hidden) skills, a same-turn repeat `use_skill` call and an explicit re-activation each labeled deduped rather than a fresh load, and each activated skill's name and size reported at level 2 | fake provider (`test/helpers.js`) that replays scripted `{text, toolCalls}` responses and records every `createSession`/`step` call, so tests assert on *what actually entered context* |
 | `test/tools.test.js` | tool schemas (enum of skill names, `use_skill` omitted with zero skills), `use_skill`'s `<skill_content>`/`<skill_resources>` wrapper and XML-attribute escaping, its refusal of `disable-model-invocation` skills, its per-session dedup, and every executor including failure, empty-output, and truncation paths | real `node -e` subprocesses; `fetch` stubbed |
 | `test/providers/anthropic.test.js` | the Anthropic adapter's translation logic: content blocks → normalized `{text, toolCalls}`, system/tools sent on every request, tool results → `tool_result` blocks, a chained tool_use→tool_result round trip produces correctly alternating history, a failed call rolls back rather than corrupting the next one, missing-key error | injected fake SDK client mimicking `messages.stream()`, including one that fails on a scripted call |
 | `test/providers/gemini.test.js` | the Gemini adapter's translation logic: OpenAI-shaped response → normalized shape, tool defs `input_schema` → `parameters`, system-prompt-once-per-conversation, a chained tool_calls→tool-result round trip, failed-call rollback, a failed tool result is marked `[ERROR]` (since OpenAI's tool message has no error field), mixed text+tool_calls in one response, missing-key and HTTP-error handling | injected fake `fetch`, including one that rejects on a scripted call |

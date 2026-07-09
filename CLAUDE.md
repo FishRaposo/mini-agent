@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 npm install
 npm test                                                     # full suite, offline, no API key
 node --test test/skills.test.js                              # single file
-node --test --test-name-pattern="lazy" test/skills.test.js   # single test by name
+node --test --test-name-pattern="oversized description" test/skills.test.js   # single test by name
 
 node index.js --help                        # usage, no key required
 node index.js "prompt"                      # one-shot, needs ANTHROPIC_API_KEY (default provider)
@@ -59,8 +59,10 @@ across two or three of these, not just one file:**
   `.agents/skills/` and returns level-1 metadata only (`name`/`description`/`hints`/
   `disableModelInvocation`/`dir`, never the body); validation is lenient per the guide — only a
   missing/empty `name`/`description` or unparseable YAML skips a skill, while a name/directory
-  mismatch, disallowed name characters, or a name over 64 chars are loaded anyway with a stderr
-  warning. A YAML parse failure is retried once against a copy with unquoted-colon values
+  mismatch, disallowed name characters, a name over 64 chars, an oversized description (over 1024
+  chars, truncated), or a non-boolean `disable-model-invocation` value are all loaded anyway with
+  a stderr warning (see Key invariants below for the full list). A YAML parse failure is retried
+  once against a copy with unquoted-colon values
   auto-quoted (a common recoverable mistake) before giving up. `discoverAllSkills({cwd, home,
   packageRoot, trustProject})` wraps this across the project/user/built-in scopes described
   above and dedupes by name across scopes too. `loadSkillInstructions()` loads the full body
@@ -72,7 +74,9 @@ across two or three of these, not just one file:**
   instruction body, the skill's absolute directory, and a `<skill_resources>` file listing —
   refuses to activate a `disable-model-invocation` skill (explicit user activation bypasses this
   check in `agent.js`), and is deduped per-session against the `activatedSkillNames` set passed
-  in via `context`. Tool defs are always Anthropic-shaped (`input_schema`), regardless of the
+  in via `context`. The skill's `name` is XML-attribute-escaped (`escapeXmlAttr()`) before being
+  interpolated into the wrapper's `name="..."` attribute — see Key invariants below for why. Tool
+  defs are always Anthropic-shaped (`input_schema`), regardless of the
   active provider — that's the canonical shape since Anthropic is the required default;
   non-Anthropic providers translate away from it.
 - `src/providers/` — the *only* place a specific model's wire format is known. The contract is
@@ -122,9 +126,20 @@ across two or three of these, not just one file:**
   file over `.skills/welcome-me/SKILL.md`.
 - Frontmatter validation is lenient per the guide: only a missing/empty `name`/`description` or
   unparseable YAML is fatal (skipped at discovery with a stderr warning); a name/directory
-  mismatch, disallowed name characters, a name over 64 chars, or a non-boolean
-  `disable-model-invocation` value is loaded anyway with a stderr warning instead of being
-  skipped. Either way, an invalid skill never crashes the agent.
+  mismatch, disallowed name characters, a name over 64 chars, an oversized description (over 1024
+  chars, silently truncated to 1024 with a warning), or a non-boolean `disable-model-invocation`
+  value is loaded anyway with a stderr warning instead of being skipped. Either way, an invalid
+  skill never crashes the agent.
+- Because frontmatter validation is lenient, a skill's `name` can contain characters like
+  `"`/`<`/`>`; `formatSkillContent()` XML-attribute-escapes it via `escapeXmlAttr()` before
+  interpolating into `<skill_content name="...">` so a malformed/malicious name can't break out
+  of the attribute and inject fake tags into the model's context.
+- `printContextReport()`'s (agent.js) level-1 skill count must use the same
+  `!s.disableModelInvocation` filter `createSession()` uses to build the system prompt, not the
+  raw unfiltered skills list — otherwise `--verbose` output would misreport how many skills the
+  model can actually see. Its `--verbose` output also labels a deduped re-activation ("skill
+  already active (no new content loaded)") distinctly from a real load ("skill body loaded"),
+  since no new content actually entered context.
 
 ## Testing
 

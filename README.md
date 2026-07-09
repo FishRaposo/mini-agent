@@ -134,8 +134,17 @@ Level 1 (startup)     .skills/*/SKILL.md frontmatter is parsed and validated.
 
 Level 2 (activation)  Claude decides, from the description alone, whether the
                       user's request matches a skill. If so, it calls the
-                      use_skill tool, which returns the full SKILL.md body.
-                      Unrelated prompts never load any skill body.
+                      use_skill tool, which returns a structured
+                      <skill_content name="..."> wrapper — not the bare
+                      body — containing the instruction body, an absolute
+                      "Skill directory:" line so relative resource paths in
+                      the body are unambiguous, and an optional
+                      <skill_resources> file listing (level 3, paths only,
+                      capped at 50 files) when the skill bundles files. The
+                      skill name in that attribute is XML-escaped, since
+                      lenient frontmatter validation (below) permits
+                      non-conforming names. Unrelated prompts never load any
+                      skill body.
 
 Level 3 (resources)   SKILL.md bodies reference scripts/files/URLs by path.
                       The agent reaches them through its run_command,
@@ -165,7 +174,9 @@ where the spec violation doesn't block matching:
   is auto-recovered before falling back to skipping.
 - `disable-model-invocation: true` hides a skill from the model-visible
   catalog entirely; it stays reachable via explicit `/skill-name` user
-  activation — see below
+  activation — see below. A present-but-non-boolean value (e.g. a quoted
+  `"true"`) also gets a lenient stderr warning rather than a rejection, and
+  is treated as `false` (model-invocable) unless the value is exactly `true`
 
 ### Where skills are discovered
 
@@ -281,7 +292,9 @@ across fake project/user/built-in roots); the agent loop runs against a
 **fake provider** that records every step, so the tests assert on what
 actually entered the model's context — including that a skill body appears
 *only after* a `use_skill` call or an explicit `/skill-name` activation, and
-that a repeat activation is deduped rather than reloaded; the tool executors
+that a repeat activation is deduped rather than reloaded; `test/tools.test.js`
+covers `use_skill`'s `<skill_content>`/`<skill_resources>` wrapper format and
+its XML-attribute escaping of a skill's `name` directly; the tool executors
 are tested for real, including failure and truncation paths; both provider
 adapters (`test/providers/`) are tested against injected fake SDK clients /
 fetch, verifying their wire-format translation. What no offline test can

@@ -38,9 +38,14 @@ To restore the registry version, re-download it:
 curl -o .skills/welcome-me/SKILL.md https://raw.githubusercontent.com/CommandCodeAI/agent-skills/main/skills/welcome-me/SKILL.md
 ```
 
-Only one can be active at a time: the spec requires the `name` field to match
-the skill's directory name, and two live skills answering to `welcome-me`
-would make selection ambiguous.
+Only one can be active at a time in practice: mini-agent's discovery
+(`src/skills.js`'s `discoverSkills()`) dedupes by the frontmatter `name`
+field, and the first directory scanned wins — a second directory also
+declaring `name: welcome-me` wouldn't error (frontmatter/directory-name
+mismatches are now loaded leniently with just a stderr warning), it would
+just be silently shadowed and never seen by the model. That's a confusing
+failure mode to leave lying around, which is why this repo keeps only one
+live `welcome-me` and swaps the file instead of maintaining two directories.
 
 The two versions also differ in *authoring style*, which ties into the
 `--eager` flag: the registry version has a terse description and keeps its
@@ -48,3 +53,10 @@ triggers in a body-level "When to Use" section (which only `--eager`
 surfaces at matching time), while the variant puts its triggers directly in
 the `description` — the spec's intended matching surface — so it matches well
 without any flags.
+
+Either variant can also be activated directly and deterministically with
+`node index.js "/welcome-me"` — a leading `/skill-name` token that
+`parseExplicitActivation()` (`src/agent.js`) matches against the discovered
+skill name and injects straight into context, bypassing the model's
+description/hint matching (and thus the `--eager` distinction above)
+entirely.

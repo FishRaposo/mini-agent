@@ -7,7 +7,7 @@ them (`--verbose` shows exactly what entered context). The one original
 design idea is an opt-in "level 1.5" (`--eager`): pre-loading each skill's
 "When to Use" triggers to improve activation accuracy without body-sized
 context — targeting the exact gap between the Discovery and Activation
-stages Command Code's own docs describe. Verified by 91 offline tests that
+stages Command Code's own docs describe. Verified by 137 offline tests that
 mock at the provider boundary and assert on actual context contents, plus
 live end-to-end runs of the shipped CLI. The honest caveat: the live runs
 used Gemini (`--provider gemini` — I don't hold Anthropic API credits), not
@@ -432,15 +432,17 @@ assignment, not this guide. Here's what changed, and why, one gap at a time:
 2. **Frontmatter validation is lenient, per the guide, not spec-literal.**
    The original `validateFrontmatter()` treated every spec constraint
    (name/directory mismatch, disallowed name characters, a name over 64
-   chars) as fatal — skip the whole skill. The guide's position is more
-   pragmatic: only a missing `name`/`description` or genuinely unparseable
-   frontmatter should block a skill outright, since those make the skill
-   unusable; a cosmetic spec violation like a mismatched directory name
-   doesn't stop the model from matching on the description, so the guide
-   says warn and load rather than silently lose a working skill over a
-   typo. I kept `name`/`description`-required and malformed-YAML as the two
-   fatal cases, and turned everything else into a stderr warning plus a load
-   (using the frontmatter's own `name`, not the directory's).
+   chars, a description over 1024 chars) as fatal — skip the whole skill.
+   The guide's position is more pragmatic: only a missing `name`/`description`
+   or genuinely unparseable frontmatter should block a skill outright, since
+   those make the skill unusable; a cosmetic spec violation like a
+   mismatched directory name doesn't stop the model from matching on the
+   description, so the guide says warn and load rather than silently lose a
+   working skill over a typo. I kept `name`/`description`-required and
+   malformed-YAML as the two fatal cases, and turned everything else into a
+   stderr warning plus a load (using the frontmatter's own `name`, not the
+   directory's) — including an oversized description, which is now
+   truncated to 1024 chars with a warning rather than skipped.
 
 3. **A YAML fallback recovers descriptions with an unquoted colon.** A side
    effect of digging into "what should actually be fatal" for #2: an
@@ -512,11 +514,46 @@ assignment, not this guide. Here's what changed, and why, one gap at a time:
    dangerous or expensive enough that you don't want the model deciding on
    its own to invoke it, without removing it from the filesystem. None of
    the three shipped skills use this flag; it's there for skill authors who
-   need it.
+   need it. A present-but-non-boolean value for this field (e.g. a quoted
+   `"true"`) doesn't silently do nothing — `validateFrontmatter()` now warns
+   on stderr and treats it as `false` (model-invocable) unless the value is
+   exactly boolean `true`.
 
 All six were implemented with tests first, in the same style as the original
-build — `npm test` went from 91 to 137, still fully offline, no API key,
-mocking at the same Session boundary as before. I re-read `README.md` and
+build. Before calling it done, I ran another structured adversarial review —
+three dimensions this time (guide-compliance on the six changes above,
+correctness/regressions, test-quality), each finding independently
+re-verified before I trusted it — the same discipline as the two earlier
+review passes documented above. It surfaced 10 real issues, all fixed:
+
+- `MINI_AGENT_TRUST_PROJECT=false` was coerced truthy by a bare `Boolean()`
+  check, silently defeating the trust gate — replaced with `isTruthyEnv()`,
+  which treats `"0"`/`"false"`/`"no"`/`"off"` as false and everything else
+  non-empty as true.
+- A crafted skill `name` could break out of the `<skill_content name="...">`
+  attribute and inject fake tags into the model's context — now blocked by
+  `escapeXmlAttr()`.
+- `--verbose`'s level-1 skill count included model-hidden
+  (`disable-model-invocation`) skills, overstating what the model could
+  actually see — now filtered with the same `!s.disableModelInvocation`
+  check `createSession()` uses.
+- Deduped (no-op) re-activations were reported identically to real skill
+  loads in the `--verbose` context report — now labeled distinctly ("skill
+  already active (no new content loaded)" vs. "skill body loaded").
+- An oversized description (>1024 chars) was still a hard skip, the one
+  constraint I'd missed loosening in gap #2 above — now truncated to 1024
+  chars with a warning, consistent with every other loosened constraint.
+- A non-boolean `disable-model-invocation` value (e.g. a quoted `"true"`)
+  silently stayed model-invocable with no warning — now warns.
+- Five test-coverage gaps closed: the "project not trusted" notice staying
+  silent in the common no-project-skills case, the YAML fallback surfacing
+  the *original* parse error (not the retry's) when the two genuinely
+  differ, and the empty-skills-list path exercised end-to-end through
+  `createSession` + `runTurn` rather than only in `buildSystemPrompt`
+  isolation, among others.
+
+`npm test` went from 91 to 137, still fully offline, no API key, mocking at
+the same Session boundary as before. I re-read `README.md` and
 `ARCHITECTURE.md` afterward and updated both (and `CLAUDE.md`) to describe
 the new discovery order, the lenient validation rules, and the two
 activation paths — the "Skills included" and "Providers" sections above are
