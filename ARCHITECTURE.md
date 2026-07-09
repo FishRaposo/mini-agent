@@ -339,7 +339,7 @@ The loop should degrade, never die, mid-conversation:
 
 ## Testing strategy
 
-`npm test` — 137 tests, all offline, no API key. Node's built-in runner
+`npm test` — all offline, no API key. Node's built-in runner
 (`node:test`), fixtures in per-test temp dirs, nothing global.
 
 | Suite | What it proves | How |

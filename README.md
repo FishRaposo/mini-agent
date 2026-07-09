@@ -285,7 +285,7 @@ disclosure levels map onto the code.
 npm test
 ```
 
-137 tests, fully offline — no API key required. The skills layer is tested
+All offline — no API key required. The skills layer is tested
 against real fixture files (lenient spec validation rules, the unquoted-colon
 YAML recovery, lazy loading, BOM/CRLF tolerance, and multi-scope discovery
 across fake project/user/built-in roots); the agent loop runs against a
