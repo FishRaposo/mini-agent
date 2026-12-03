@@ -1,5 +1,16 @@
 # mini-agent
 
+**A small coding agent CLI that implements the Agent Skills specification.**
+
+Most agent CLIs are frameworks. This one is a readable implementation of the Agent Skills spec: a tool loop, skill loading and a session, in a few hundred lines of Node.
+
+## What you get
+
+- Implements the Agent Skills specification
+- Node CLI with a single-command install
+- Small enough to read end to end
+
+---
 A mini coding agent as a Node.js CLI, powered by Claude Sonnet by default,
 implementing the open [Agent Skills specification](https://agentskills.io/specification).
 A second provider (Google Gemini) is also supported — see
