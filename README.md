@@ -28,16 +28,16 @@ directory regardless of scope.
 npm install
 export ANTHROPIC_API_KEY=sk-ant-...   # Windows PowerShell: $env:ANTHROPIC_API_KEY="sk-ant-..."
 
-# Usage (no API key required)
+## Usage (no API key required)
 node index.js --help
 
-# One-shot mode
+## One-shot mode
 node index.js "I'm new to this project, what should I do?"
 
-# Interactive mode (REPL, keeps conversation history)
+## Interactive mode (REPL, keeps conversation history)
 node index.js
 
-# Run the offline test suite (no API key needed)
+## Run the offline test suite (no API key needed)
 npm test
 ```
 
@@ -251,7 +251,7 @@ env var:
 
 ```bash
 node index.js --provider gemini "new to this project what should i do"
-# or: MINI_AGENT_PROVIDER=gemini node index.js "..."
+## or: MINI_AGENT_PROVIDER=gemini node index.js "..."
 ```
 
 This exists because I don't hold Anthropic API credits and wanted to verify
