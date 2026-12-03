@@ -332,3 +332,6 @@ Anthropic API key.
 | `--eager` | pre-load activation hints (level 1.5) into the system prompt |
 | `--provider <name>` | `anthropic` (default) or `gemini` — overrides `MINI_AGENT_PROVIDER` |
 | `--trust-project` | opt in to loading project-level skills (`.skills/`, `.agents/skills/` under `cwd`) — overrides `MINI_AGENT_TRUST_PROJECT` |
+---
+
+Built by [Vinícius Raposo](https://fishraposo.github.io) — more work, and contact for fixed-price engagements.
